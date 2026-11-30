@@ -293,26 +293,27 @@
 /* Two up. Squarer tiles fit ~4 sections on a screen instead of 1.5, and the
    locator art is drawn at the truck's own proportions so it fills the tile
    rather than floating in letterbox bars. */
-.mb-secgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-.mb-seccard{display:block;width:100%;padding:0;text-align:left;cursor:pointer;overflow:hidden;
+/* Half size (Ian, 30 Nov): tiles are 50% of their old width, so twice as many
+   fit a row: 4 on a phone, 6 on a tablet, 8 on a desktop (was 2/3/4). */
+.mb-secgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.mb-seccard{display:flex;flex-direction:column;justify-content:flex-start;width:100%;padding:0;text-align:left;cursor:pointer;overflow:hidden;
   background:var(--surf);border:1.5px solid var(--line);border-radius:var(--r)}
 .mb-seccard:active{transform:scale(.985)}
 /* the locator art is transparent-on-dark, so NO white plate behind it; the
    OEM-diagram fallback is black-on-white line art and does need one. */
 .mb-secimg{display:block;width:100%;aspect-ratio:1080/880;height:auto;object-fit:contain;
-  background:transparent;padding:4px}
+  background:transparent;padding:2px}
 .mb-secimg.dgm{background:#fff}
 .mb-secimg.ph{display:grid;place-items:center;background:var(--surf2)}
-.mb-secbar{display:flex;flex-direction:column;gap:3px;padding:10px 12px 12px}
-.mb-secname{font-size:15px;font-weight:850;color:var(--txt);line-height:1.2}
-.mb-seccount{font-size:11px;font-weight:850;color:var(--amber);text-transform:uppercase;letter-spacing:.5px}
+.mb-secbar{display:flex;flex-direction:column;gap:2px;padding:5px 5px 7px}
+.mb-secname{font-size:10.5px;font-weight:850;color:var(--txt);line-height:1.15;hyphens:auto}
+.mb-seccount{font-size:9.5px;font-weight:850;color:var(--amber);text-transform:uppercase;letter-spacing:.3px}
 /* one wide column on anything tablet-sized and up */
-/* Section tiles: 2 across on a phone, 3 on a tablet, 4 on a desktop — and
-   never more than 4 (Ian, 19 Sep): a wider screen gets bigger tiles, not more
-   of them. The old auto-fill gave six across at 1920 with the truck art
-   swamping the page. */
-@media (min-width:768px){.mb-secgrid{grid-template-columns:repeat(3,minmax(0,1fr))}}
-@media (min-width:1024px){.mb-secgrid{grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}}
+/* Section tiles: 4 across on a phone, 6 on a tablet, 8 on a desktop (Ian,
+   30 Nov: half the old 2/3/4). Fixed counts, not auto-fill, so a wide
+   monitor gets bigger tiles rather than an ever-growing row. */
+@media (min-width:768px){.mb-secgrid{grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}.mb-secname{font-size:12.5px}.mb-seccount{font-size:10px}}
+@media (min-width:1024px){.mb-secgrid{grid-template-columns:repeat(8,minmax(0,1fr));gap:10px}}
 /* staff order desk */
 .mb-price-in{width:96px;flex:0 0 auto;height:40px;padding:0 10px;border-radius:10px;text-align:right;
   background:var(--surf2);border:1.5px solid var(--line);color:var(--txt);font:inherit;font-size:16px;
@@ -510,8 +511,8 @@ textarea.st-in{resize:vertical;line-height:1.45;font-size:15px}
   /* home: section tiles, as many across as fit */
   .mb-secall{padding:14px 18px}
   .mb-secall-t{font-size:19px}
-  .mb-secgrid{grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}   /* 4, never more — see the rule above */
-  .mb-secname{font-size:14px}
+  .mb-secgrid{grid-template-columns:repeat(8,minmax(0,1fr));gap:10px}   /* 8, half-size tiles — see the rule above */
+  .mb-secname{font-size:13px}
 
   /* the part sheet slides over the content column only; the sidebar stays */
   .mb-sheet{left:220px}
