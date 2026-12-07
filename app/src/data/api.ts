@@ -162,6 +162,15 @@ export type DropLineResult = {
 };
 export const quoteDropLine = (lineId: number) =>
   call<DropLineResult>("quote_drop_line", { lineId });
+/** 0101: staff (sales/manager/admin) edit the items on a quote that is not accepted yet.
+ *  An added item comes in unpriced, so the quote goes back to Needs pricing. */
+export type StaffLineEdit = { order_id: number; number?: string; line_id: number; qty?: number; sku?: string; name?: string; remaining_lines?: number };
+export const staffQuoteAddLine = (orderId: number, partId: number, qty: number) =>
+  call<StaffLineEdit>("staff_quote_add_line", { orderId, partId, qty });
+export const staffQuoteSetQty = (lineId: number, qty: number) =>
+  call<StaffLineEdit>("staff_quote_set_qty", { lineId, qty });
+export const staffQuoteRemoveLine = (lineId: number) =>
+  call<StaffLineEdit>("staff_quote_remove_line", { lineId });
 /** Why a quote cannot be accepted yet (0047): blockers by name, or ok. */
 export type AcceptBlocker = { kind: string; message: string; staff_message?: string; sku?: string; name?: string };
 /** 0063: Zoho's own figures for a quote that is a Zoho estimate (Zoho leads). */

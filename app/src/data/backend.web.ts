@@ -1163,6 +1163,26 @@ async function quoteDropLine(a: Record<string, unknown>): Promise<unknown> {
   return data;
 }
 
+/** 0101: staff edit a quote's items. The rules (role, still a quote, keep one item,
+ *  Zoho estimate lock) live in the database functions. */
+async function staffQuoteAddLine(a: Record<string, unknown>): Promise<unknown> {
+  const { data, error } = await supabase.rpc("staff_quote_add_line", {
+    p_order_id: numId(a["orderId"], "orderId"), p_part_id: numId(a["partId"], "partId"), p_qty: Math.round(Number(a["qty"] ?? 1)) });
+  if (error) throw new Error(`[CTP web] could not add that item: ${error.message}`);
+  return data;
+}
+async function staffQuoteSetQty(a: Record<string, unknown>): Promise<unknown> {
+  const { data, error } = await supabase.rpc("staff_quote_set_qty", {
+    p_line_id: numId(a["lineId"], "lineId"), p_qty: Math.round(Number(a["qty"])) });
+  if (error) throw new Error(`[CTP web] could not change the quantity: ${error.message}`);
+  return data;
+}
+async function staffQuoteRemoveLine(a: Record<string, unknown>): Promise<unknown> {
+  const { data, error } = await supabase.rpc("staff_quote_remove_line", { p_line_id: numId(a["lineId"], "lineId") });
+  if (error) throw new Error(`[CTP web] could not remove that item: ${error.message}`);
+  return data;
+}
+
 /** 0047: the blockers, by name, before the Accept button is offered. */
 async function quoteAcceptCheck(a: Record<string, unknown>): Promise<unknown> {
   const { data, error } = await supabase.rpc("quote_accept_check", { order_id: numId(a["orderId"], "orderId") });
@@ -1669,6 +1689,9 @@ const PORTED: Record<string, Handler> = {
   my_requests: () => myRequests(),
   respond_to_quote: (a) => respondToQuote(a),
   quote_drop_line: (a) => quoteDropLine(a),
+  staff_quote_add_line: (a) => staffQuoteAddLine(a),
+  staff_quote_set_qty: (a) => staffQuoteSetQty(a),
+  staff_quote_remove_line: (a) => staffQuoteRemoveLine(a),
   quote_accept_check: (a) => quoteAcceptCheck(a),
   accept_quote: (a) => acceptQuote(a),
   fulfil_order: (a) => fulfilOrder(a),

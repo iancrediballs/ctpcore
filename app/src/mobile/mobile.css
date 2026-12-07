@@ -842,3 +842,15 @@ textarea.st-in{resize:vertical;line-height:1.45;font-size:15px}
 /* 0077 — the rebate on order cards: saving vs list (green) and anything priced above the book (amber) */
 .mb-rbsum{font-weight:700;color:var(--pm-ok)}
 .mb-rbsum .over{color:var(--pm-warn)}
+
+/* 0101: staff edit a quote's items */
+.mb-qedit{display:flex;align-items:center;gap:6px;margin-top:6px;flex-wrap:wrap}
+.mb-qedit .mb-chip{height:34px;min-width:38px;padding:0 12px}
+.mb-qn{min-width:26px;text-align:center;font-weight:700}
+.mb-qedit .mb-qx{margin-left:4px}
+.mb-qadd{flex-direction:column;align-items:stretch;gap:6px}
+.mb-qaddbar{display:flex;gap:8px}
+.mb-qaddin{flex:1 1 auto;min-width:0;width:auto;text-align:left}
+.mb-qhit{display:block;width:100%;text-align:left;padding:10px 12px;border-radius:10px;border:1.5px solid var(--line);
+  background:none;color:inherit;font:inherit;cursor:pointer}
+.mb-qhit:disabled{opacity:.5}
