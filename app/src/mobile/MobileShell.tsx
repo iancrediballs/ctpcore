@@ -367,6 +367,9 @@ const TabInfo = () => (
 // Ian, 23 Oct 2026: the basket survives a reload. localStorage, per signed-in
 // person, so two people sharing a counter PC never see each other's basket.
 // Nothing here is authoritative: sending still goes through the same RPCs.
+/** 0101: the database's own sentence, without the "[CTP web] could not …:" prefix. */
+const quoteEditErr = (e: unknown, fallback: string) =>
+  e instanceof Error ? e.message.replace(/^\[CTP web\] could not [^:]+: /, "") : fallback;
 type CartItem = { id: number; sku: string; name: string; qty: number };
 type SavedCart = { cart: CartItem[]; note: string; counterCustomer: number | null };
 const cartKey = (uid: string | undefined) => "ctp-cart.v1:" + (uid ?? "anon");
@@ -1513,6 +1516,54 @@ const parseRand = (s: string): number => {
     } finally { setSavingOrder(false); }
   }, [showToast, loadOrders]);
 
+  // ── 0101: staff edit a quote's items (Ian, 7 Dec: Delen could not add or remove) ──
+  // Sales/manager/admin, quote not yet accepted and no Zoho estimate on it. The
+  // database refuses everything else; these controls only appear where it would allow them.
+  const mayEditQuote = mayOverrideFloor;
+  const [addFor, setAddFor] = useState<number | null>(null);
+  const [addTerm, setAddTerm] = useState("");
+  const [addHits, setAddHits] = useState<Hit[]>([]);
+  useEffect(() => {
+    if (addFor == null || addTerm.trim().length < 2) { setAddHits([]); return; }
+    let live = true;
+    const t = setTimeout(() => {
+      api.searchParts<Hit[]>(addTerm).then((h) => { if (live) setAddHits(h.slice(0, 8)); }).catch(() => {});
+    }, 150);
+    return () => { live = false; clearTimeout(t); };
+  }, [addFor, addTerm]);
+  const addQuoteLine = useCallback(async (o: StaffOrder, h: Hit) => {
+    setSavingOrder(true);
+    try {
+      const r = await api.staffQuoteAddLine(o.id, h.id, 1);
+      showToast({ text: `Added ${h.sku} to ${o.number} (now ${r.qty ?? 1}). Price it, then Send quote.` });
+      setAddTerm(""); setAddHits([]);
+      loadOrders();
+    } catch (e) {
+      showToast({ text: quoteEditErr(e, "Could not add that item."), err: true });
+    } finally { setSavingOrder(false); }
+  }, [showToast, loadOrders]);
+  const setQuoteQty = useCallback(async (l: StaffLine, qty: number) => {
+    if (qty < 1 || qty > 999) return;
+    setSavingOrder(true);
+    try {
+      await api.staffQuoteSetQty(l.id, qty);
+      loadOrders();
+    } catch (e) {
+      showToast({ text: quoteEditErr(e, "Could not change the quantity."), err: true });
+    } finally { setSavingOrder(false); }
+  }, [showToast, loadOrders]);
+  const removeQuoteLine = useCallback(async (o: StaffOrder, l: StaffLine) => {
+    setSavingOrder(true);
+    try {
+      await api.staffQuoteRemoveLine(l.id);
+      showToast({ text: `Removed ${l.sku} from ${o.number}.` });
+      setDraftPrices((d) => { const n = { ...d }; delete n[l.id]; return n; });
+      loadOrders();
+    } catch (e) {
+      showToast({ text: quoteEditErr(e, "Could not remove that item."), err: true });
+    } finally { setSavingOrder(false); }
+  }, [showToast, loadOrders]);
+
   // 0047: why a quote cannot be accepted yet, by order id — read when the
   // quote is ready so the button says so before anyone taps it.
   const [blockers, setBlockers] = useState<Record<number, api.AcceptBlocker[]>>({});
@@ -2491,6 +2542,19 @@ const parseRand = (s: string): number => {
                                     : "None in stock: put on order"}
                                 </button>
                               ) : null)}
+                              {mayEditQuote && o.status === "quote" && !o.zoho_estimate_id && (
+                                <div className="mb-qedit">
+                                  <button className="mb-chip" aria-label={`One fewer ${l.name}`} disabled={savingOrder || l.qty <= 1}
+                                    onClick={() => { void setQuoteQty(l, l.qty - 1); }}>−</button>
+                                  <span className="mb-qn">{l.qty}</span>
+                                  <button className="mb-chip" aria-label={`One more ${l.name}`} disabled={savingOrder || l.qty >= 999}
+                                    onClick={() => { void setQuoteQty(l, l.qty + 1); }}>+</button>
+                                  <button className="mb-chip mb-qx" aria-label={`Remove ${l.name} from this quote`}
+                                    title={o.lines.length > 1 ? `Remove ${l.name}` : "The last item cannot be removed: use Cancel quote"}
+                                    disabled={savingOrder || o.lines.length <= 1}
+                                    onClick={() => { void removeQuoteLine(o, l); }}>✕ Remove</button>
+                                </div>
+                              )}
                               {!(l.on_order && (l.unit_price_minor ?? 0) <= 0) && <PriceInfo lp={lpFor(o, l)} qty={l.qty} staff seesCost={seesCost} known={!!prices[o.id]}
                                 priceMinor={draftPrices[l.id] != null && draftPrices[l.id] !== "" ? Math.round(Number(draftPrices[l.id]) * 100) || 0 : defaultMinor(o, l)} />}
                             </span>
@@ -2503,6 +2567,30 @@ const parseRand = (s: string): number => {
                             )}
                           </div>
                         ))}
+                        {mayEditQuote && o.status === "quote" && !o.zoho_estimate_id && (
+                          addFor !== o.id ? (
+                            <div className="mb-row">
+                              <button className="mb-chip" disabled={savingOrder}
+                                onClick={() => { setAddFor(o.id); setAddTerm(""); setAddHits([]); }}>+ Add a part</button>
+                            </div>
+                          ) : (
+                            <div className="mb-row mb-qadd">
+                              <div className="mb-qaddbar">
+                                <input className="mb-price-in mb-qaddin" autoFocus
+                                  placeholder="Part number or name" value={addTerm}
+                                  onChange={(e) => setAddTerm(e.target.value)} />
+                                <button className="mb-chip" onClick={() => { setAddFor(null); setAddTerm(""); setAddHits([]); }}>Done</button>
+                              </div>
+                              {addHits.map((h) => (
+                                <button key={h.id} className="mb-qhit" disabled={savingOrder}
+                                  onClick={() => { void addQuoteLine(o, h); }}>
+                                  <span className="mb-mono">{h.sku}</span> {h.name}
+                                </button>
+                              ))}
+                              {addTerm.trim().length >= 2 && addHits.length === 0 && <div className="mb-csku">No parts match.</div>}
+                            </div>
+                          )
+                        )}
                         <AccrualRebate p={prices[o.id]} />
                         {(() => { const rb = orderRebate(o); return rb && (
                           <div className="mb-row">

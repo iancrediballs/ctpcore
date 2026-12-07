@@ -15,7 +15,7 @@ const base = { customer_contact: null, customer_phone: null, customer_email: nul
   tax_rate_bps: 1500, client_response: null, client_responded_at: null, unpriced: 0 };
 const orders = [
   { ...base, id: 2, number: "RQ-261023-50", status: "quote", created_at: iso(0), fulfilled_at: null, invoice_no: null, invoiced_at: null,
-    customer_id: 7, customer_name: "Test Account", stage: "to_price", unpriced: 1, lines: [L(21, 11, 1, 0)] },
+    customer_id: 7, customer_name: "Test Account", stage: "to_price", unpriced: 2, lines: [L(21, 11, 1, 0), L(22, 10, 2, 0)] },
   { ...base, id: 6, number: "RQ-261023-51", status: "quote", created_at: iso(0), fulfilled_at: null, invoice_no: null, invoiced_at: null,
     customer_id: 6, customer_name: "Hermans", stage: "with_customer", zoho_estimate_id: "e1", zoho_estimate_number: "QT-000002",
     zoho_estimate_status: "draft", zoho_estimate_total_minor: 159040, zoho_estimate_expiry: "2026-11-22", lines: [L(61, 10, 1, 115600)] },
@@ -43,6 +43,21 @@ const R: Record<string, (a: Record<string, unknown>) => unknown> = {
   part_detail: (a) => detail(Number(a["partId"])),
   staff_orders: () => orders, staff_customers: () => [{ id: 6, name: "Hermans" }, { id: 7, name: "Test Account" }],
   my_requests: () => [], device_audit: () => [],
+  // 0101: staff edit a quote's items (in memory)
+  staff_quote_add_line: (a) => {
+    const o = orders.find((x) => x.id === Number(a["orderId"]))!, pid = Number(a["partId"]);
+    const ex = o.lines.find((l) => l.part_id === pid);
+    if (ex) ex.qty += Number(a["qty"] ?? 1); else o.lines.push(L(Date.now() % 100000, pid, Number(a["qty"] ?? 1), 0));
+    return { order_id: o.id, line_id: 0, qty: ex ? ex.qty : 1 };
+  },
+  staff_quote_set_qty: (a) => {
+    for (const o of orders) for (const l of o.lines) if (l.id === Number(a["lineId"])) l.qty = Number(a["qty"]);
+    return { order_id: 0, line_id: Number(a["lineId"]) };
+  },
+  staff_quote_remove_line: (a) => {
+    for (const o of orders) o.lines = o.lines.filter((l) => l.id !== Number(a["lineId"]));
+    return { order_id: 0, line_id: Number(a["lineId"]) };
+  },
 };
 export const webBackend = {
   async call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
