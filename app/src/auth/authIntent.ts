@@ -1,29 +1,86 @@
 // What the link that opened this page was asking for.
 //
-// 2026-10-07: inviting a user was a dead end. Supabase's invite and
-// "reset password" emails point at the app with a token in the URL fragment.
-// supabase-js consumes that fragment on startup and signs the person IN — so
-// AuthGate saw a session, decided they were logged in, and dropped them
-// straight into the app. They never got a chance to choose a password, so the
-// next time they visited they had no way back in. A password reset did the same
-// thing, which is why resending it never helped.
+// 2026-10-07: invite and reset links used to drop people straight into the app
+// without a password. The set-password screen fixed that, but the token in the
+// link was never actually USED: the Supabase client runs with
+// detectSessionInUrl:false, so nothing ever signed the link's owner in.
 //
-// The fix needs to know WHY the page was opened, and that information only
-// exists in the URL for the moment before supabase-js strips it. So this module
-// reads it once, at import time, and must be imported before the Supabase
-// client is constructed — main.tsx does that on its first line.
+// 2026-12-11 (Adrian): the result was two failures.
+//   * On a clean device the invite link opened the login screen. The new person
+//     had no password, so they were stuck.
+//   * On a shared phone where Jason was still signed in, the link opened
+//     "Welcome jason@... choose a password" — the screen was showing the
+//     session already on the device, not the link's owner. Saving would have
+//     changed Jason's password.
+//
+// Now the link is read here, once, at import time (main.tsx imports this first),
+// then wiped from the address bar so a reload or a shared screenshot can't
+// replay it. AuthProvider redeems it, which signs in the link's owner and
+// replaces whoever was signed in before.
+//
+// Two shapes are accepted:
+//   * #type=invite|recovery&token_hash=…  — links made in Settings (admin-users).
+//     They point straight at the app, so a WhatsApp / mail link-preview bot
+//     fetching the URL never burns the one-time token: the fragment is never
+//     sent to any server and the bot does not run our JavaScript.
+//   * #access_token=…&refresh_token=…&type=… — Supabase's own emails (Forgot
+//     password, once a real mail server is configured).
+// Either may instead carry error_description, e.g. an expired or used link.
 export type AuthIntent = "invite" | "recovery" | null;
 
-function read(): AuthIntent {
-  if (typeof window === "undefined") return null;
-  // Implicit flow puts it in the fragment; PKCE puts it in the query string.
-  const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
-  const query = new URLSearchParams(window.location.search);
-  const type = hash.get("type") ?? query.get("type");
+export type AuthLink =
+  | { kind: "otp"; intent: "invite" | "recovery"; tokenHash: string }
+  | { kind: "tokens"; intent: "invite" | "recovery"; accessToken: string; refreshToken: string }
+  | { kind: "error"; message: string };
+
+function intentOf(type: string | null): AuthIntent {
   if (type === "invite" || type === "signup") return "invite";
-  if (type === "recovery") return "recovery";
+  if (type === "recovery" || type === "magiclink") return "recovery";
   return null;
 }
 
-/** Captured once, at module load, before supabase-js clears the URL. */
-export const initialAuthIntent: AuthIntent = read();
+function read(): AuthLink | null {
+  if (typeof window === "undefined") return null;
+  const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+  const query = new URLSearchParams(window.location.search);
+  const get = (k: string) => hash.get(k) ?? query.get(k);
+
+  const errorText = get("error_description") ?? get("error");
+  if (errorText) {
+    const expired = /expired|invalid|otp/i.test(errorText) || get("error_code") === "otp_expired";
+    return {
+      kind: "error",
+      message: expired
+        ? "That sign-in link has expired or was already used. Ask your CTP administrator for a new one."
+        : errorText.replace(/\+/g, " "),
+    };
+  }
+
+  const intent = intentOf(get("type"));
+  if (!intent) return null;
+
+  const tokenHash = get("token_hash");
+  if (tokenHash) return { kind: "otp", intent, tokenHash };
+
+  const accessToken = get("access_token");
+  const refreshToken = get("refresh_token");
+  if (accessToken && refreshToken) return { kind: "tokens", intent, accessToken, refreshToken };
+
+  return null;
+}
+
+/** Captured once, at module load. */
+export const initialAuthLink: AuthLink | null = read();
+
+/** Kept for callers that only need to know why the page was opened. */
+export const initialAuthIntent: AuthIntent =
+  initialAuthLink && initialAuthLink.kind !== "error" ? initialAuthLink.intent : null;
+
+// Wipe the token from the address bar now that it has been read.
+if (initialAuthLink && typeof window !== "undefined") {
+  try {
+    window.history.replaceState(null, "", window.location.pathname);
+  } catch (e) {
+    console.warn("could not clear the sign-in link from the address bar:", e);
+  }
+}

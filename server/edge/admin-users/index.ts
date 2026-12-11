@@ -13,8 +13,16 @@
 //      never from a claim in the token the caller supplied.
 //
 // A note on what this deliberately does NOT do: it never returns a password and
-// never sets one. New staff are invited by email and choose their own. There is
-// no code path here that can hand anyone a credential.
+// never sets one. New people choose their own.
+//
+// 2026-12-11: invites now return a one-time SET-PASSWORD LINK for the admin to
+// send (WhatsApp, their own email) instead of relying on Supabase to email it.
+// Supabase's built-in mail sender only delivers to members of the Supabase team,
+// so invites to staff and customers were never arriving, and "Resend" called
+// generateLink, which never sends mail at all. The link points straight at the
+// app (#type=…&token_hash=…); the app redeems it (auth/authIntent.ts), so a
+// link-preview bot fetching the URL cannot burn the token. Only an admin can get
+// one, and an admin can already create and remove logins outright.
 //
 // 2026-09-14, two faults fixed:
 //   * No CORS. The browser's preflight (OPTIONS) got "405 POST only" with no
@@ -55,6 +63,25 @@ const admin = () =>
   createClient(SUPABASE_URL, SERVICE_KEY, {
     auth: { autoRefreshToken: false, persistSession: false },
   });
+
+/** A one-time link that signs this person in and asks them to choose a password. */
+async function setPasswordLink(
+  client: ReturnType<typeof admin>,
+  type: "invite" | "recovery",
+  email: string,
+): Promise<{ link: string; userId: string }> {
+  const site = await siteUrl(client);
+  const { data, error } = await client.auth.admin.generateLink({
+    type, email, options: { redirectTo: site },
+  });
+  if (error) throw error;
+  const hash = data.properties?.hashed_token;
+  if (!hash || !data.user) throw new Error("Supabase did not return a link");
+  return {
+    link: `${site}/#type=${type}&token_hash=${encodeURIComponent(hash)}`,
+    userId: data.user.id,
+  };
+}
 
 // Where invite and reset emails send people. A setting, not a constant.
 async function siteUrl(client: ReturnType<typeof admin>): Promise<string> {
@@ -134,26 +161,29 @@ Deno.serve(async (req: Request) => {
       if (!email.includes("@")) return json({ error: "That is not an email address" }, 400);
       if (!ROLES.includes(role)) return json({ error: "Unknown role" }, 400);
 
-      const { data: invited, error } = await client.auth.admin.inviteUserByEmail(email, {
-        redirectTo: await siteUrl(client),
-      });
-      if (error) {
+      // Creates the login (unconfirmed, no password) and returns its link. No
+      // email is sent; the admin sends the link.
+      let invited: { link: string; userId: string };
+      try {
+        invited = await setPasswordLink(client, "invite", email);
+      } catch (error) {
+        const m = error instanceof Error ? error.message : String(error);
         // Already-registered is the common case and deserves a human sentence.
-        const msg = /already been registered|already exists/i.test(error.message)
-          ? "That email already has a login. Change their role instead."
-          : error.message;
+        const msg = /already been registered|already exists/i.test(m)
+          ? "That email already has a login. Use \"New sign-in link\" next to their name instead."
+          : m;
         return json({ error: msg }, 400);
       }
 
       // 26 Oct: the role row used to be written without checking. If it fails, the login
       // would exist with no role and sync nothing, so take the login back out and say so.
       const { error: roleErr } = await client.from("app_user").upsert({
-        id: invited.user.id,
+        id: invited.userId,
         role,
         display_name: name || email.split("@")[0],
       });
       if (roleErr) {
-        await client.auth.admin.deleteUser(invited.user.id);
+        await client.auth.admin.deleteUser(invited.userId);
         return json({ error: `Could not save the role, so the invite was withdrawn (its link will not work):${roleErr.message}` }, 500);
       }
 
@@ -162,13 +192,13 @@ Deno.serve(async (req: Request) => {
       let linked: number | null = null;
       if (role === "customer" && body.person_id != null) {
         const { data: p } = await client.from("customer_person")
-          .update({ auth_user_id: invited.user.id, updated_at: new Date().toISOString() })
+          .update({ auth_user_id: invited.userId, updated_at: new Date().toISOString() })
           .eq("id", Number(body.person_id)).is("auth_user_id", null).is("deleted_at", null)
           .select("id").maybeSingle();
         linked = p?.id ?? null;
       }
 
-      return json({ ok: true, id: invited.user.id, email, role, person_linked: linked });
+      return json({ ok: true, id: invited.userId, email, role, person_linked: linked, link: invited.link });
     }
 
     // ── change role ───────────────────────────────────────────────────────
@@ -214,14 +244,14 @@ Deno.serve(async (req: Request) => {
       return json({ ok: true });
     }
 
-    // ── send a fresh invite / password reset ──────────────────────────────
+    // ── a fresh set-password link (lost invite, forgotten password) ──────
+    // Works whether or not they ever accepted the first invite: redeeming a
+    // recovery link also confirms the email address.
     if (action === "resend_invite") {
       const email = String(body.email ?? "").trim().toLowerCase();
-      const { error } = await client.auth.admin.generateLink({
-        type: "recovery", email, options: { redirectTo: await siteUrl(client) },
-      });
-      if (error) throw error;
-      return json({ ok: true });
+      if (!email.includes("@")) return json({ error: "That is not an email address" }, 400);
+      const { link } = await setPasswordLink(client, "recovery", email);
+      return json({ ok: true, email, link });
     }
 
     return json({ error: `Unknown action '${action}'` }, 400);

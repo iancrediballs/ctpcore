@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { supabase, readStoredSession } from "../sync/supabase";
-import { initialAuthIntent } from "./authIntent";
+import { initialAuthLink, type AuthLink } from "./authIntent";
 
 /** Background sync, supplied by the surface rather than imported here.
  *
@@ -37,11 +37,13 @@ type AuthCtx = {
    *  on a one-time token and locked out the moment it expires. */
   mustSetPassword: boolean;
   passwordSet: () => void;
+  /** Why a sign-in link did not work (expired, already used…), for the login screen. */
+  linkError: string | null;
 };
 
 const Ctx = createContext<AuthCtx>({
   session: null, role: null, loading: true, signOut: async () => {},
-  mustSetPassword: false, passwordSet: () => {},
+  mustSetPassword: false, passwordSet: () => {}, linkError: null,
 });
 export const useAuth = () => useContext(Ctx);
 
@@ -62,16 +64,39 @@ async function refreshNow() {
   } catch { /* the auto-refresh ticker tries again */ }
 }
 
+/** Sign in the owner of an invite / reset link. Returns a message on failure.
+ *  Either call stores the new session in place of any session already on the
+ *  device, so the set-password screen greets the right person. */
+let redemption: Promise<string | null> | null = null;
+function redeemLink(link: Exclude<AuthLink, { kind: "error" }>): Promise<string | null> {
+  // Once per page load: a link works once, and React dev mode mounts twice.
+  return (redemption ??= redeem(link));
+}
+
+async function redeem(link: Exclude<AuthLink, { kind: "error" }>): Promise<string | null> {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return "You're offline. Connect to the internet and open the link again.";
+  }
+  const { data, error } = link.kind === "otp"
+    ? await supabase.auth.verifyOtp({ token_hash: link.tokenHash, type: link.intent })
+    : await supabase.auth.setSession({ access_token: link.accessToken, refresh_token: link.refreshToken });
+  if (error || !data.session) {
+    console.warn("sign-in link refused:", error?.message);
+    return "That sign-in link has expired or was already used. Ask your CTP administrator for a new one.";
+  }
+  return null;
+}
+
 export function AuthProvider(
   { children, sync }: { children: React.ReactNode; sync?: SyncAdapter }
 ) {
   const [session, setSession] = useState<Session | null>(null);
   const [role, setRole] = useState<Role>(null);
   const [loading, setLoading] = useState(true);
-  // Seeded from the URL this page was opened with, captured before supabase-js
-  // wiped it. PASSWORD_RECOVERY below is the second route to the same state:
-  // belt and braces, because the two flows differ between implicit and PKCE.
-  const [mustSetPassword, setMustSetPassword] = useState(initialAuthIntent !== null);
+  // True only once a link has actually signed its owner in (see redeemLink).
+  const [mustSetPassword, setMustSetPassword] = useState(false);
+  const [linkError, setLinkError] = useState<string | null>(
+    initialAuthLink?.kind === "error" ? initialAuthLink.message : null);
 
   useEffect(() => {
     // SO-3: opened offline with an expired access token, getSession() tries to
@@ -90,14 +115,37 @@ export function AuthProvider(
       setSession(stored);
       setLoading(false);
     };
-    if (typeof navigator !== "undefined" && navigator.onLine === false) useStored();
-    const slow = window.setTimeout(useStored, STORED_SESSION_AFTER_MS);
-    supabase.auth.getSession().then(({ data }) => {
+    const opened = async () => {
+      // An invite / reset link must be redeemed BEFORE the stored session is
+      // used: whoever was signed in on this device is not the link's owner.
+      const link = initialAuthLink;
+      if (link && link.kind !== "error") {
+        const err = await redeemLink(link);
+        if (err) {
+          setLinkError(err);
+          // Don't leave the person who tapped the link inside someone else's
+          // account. Local only: the other person's other devices stay signed in.
+          if (readStoredSession()) {
+            try { await sync?.clear(); } catch (e) { console.error("could not clear local data:", e); }
+            await supabase.auth.signOut({ scope: "local" });
+          }
+        } else {
+          setMustSetPassword(true);
+        }
+      }
+      if (typeof navigator !== "undefined" && navigator.onLine === false) useStored();
+      const slow = window.setTimeout(useStored, STORED_SESSION_AFTER_MS);
+      const { data } = await supabase.auth.getSession();
       window.clearTimeout(slow);
       settled = true;
       // null with the session still in storage = the refresh failed on the
       // network (a rejected refresh token is removed from storage): keep it.
       setSession(data.session ?? readStoredSession());
+      setLoading(false);
+    };
+    opened().catch((e) => {
+      console.error("auth start-up failed:", e);
+      setSession(readStoredSession());
       setLoading(false);
     });
     // Back online: refresh now rather than waiting out auth-js's failure cooldown.
@@ -116,7 +164,6 @@ export function AuthProvider(
       if (e === "SIGNED_OUT") setMustSetPassword(false);
     });
     return () => {
-      window.clearTimeout(slow);
       window.clearInterval(retry);
       window.removeEventListener("online", onOnline);
       sub.subscription.unsubscribe();
@@ -158,6 +205,7 @@ export function AuthProvider(
       session, role, loading, signOut,
       mustSetPassword,
       passwordSet: () => setMustSetPassword(false),
+      linkError,
     }}>{children}</Ctx.Provider>
   );
 }

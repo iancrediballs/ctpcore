@@ -5,6 +5,7 @@ import { useAuth } from "./AuthProvider";
 // Tech-noir login screen. On success the AuthProvider picks up the session,
 // loads the role, and starts background sync.
 function LoginScreen() {
+  const { linkError } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -29,7 +30,14 @@ function LoginScreen() {
     const { error } = await supabase.auth.resetPasswordForEmail(email, {
       redirectTo: window.location.origin,
     });
-    if (error) setErr(error.message); else setSent(true);
+    // Until a proper mail server is set up in Supabase, its built-in sender
+    // refuses anyone outside the Supabase team ("Email address not
+    // authorized"). Say what to do instead of showing that.
+    if (error) {
+      setErr(/not authori[sz]ed|sending|smtp|rate limit/i.test(error.message)
+        ? "We couldn't email you a reset link. Ask your CTP administrator to send you a new sign-in link from Settings."
+        : error.message);
+    } else setSent(true);
     setBusy(false);
   };
 
@@ -44,6 +52,7 @@ function LoginScreen() {
         <input className="login-in" type="password" placeholder="Password"
           autoComplete="current-password"
           value={password} onChange={(e) => setPassword(e.target.value)} />
+        {linkError && !err && <div className="login-err">✕ {linkError}</div>}
         {err && <div className="login-err">✕ {err}</div>}
         {sent && <div className="login-sub">Check your email — the link opens here and asks you to set a new password.</div>}
         <button className="login-btn" disabled={busy || !email || !password}>

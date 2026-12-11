@@ -10,6 +10,7 @@
 // Shared by the phone (counter sale) and the desktop (New quote).
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "../sync/supabase";
+import { ShareLink } from "./ShareLink";
 
 type Co = { id: number; code: string; name: string; email: string | null; vat_no: string | null;
             zoho_contact_id: string | null; people: number };
@@ -37,6 +38,7 @@ export default function AddCustomer({ onDone, onCancel, isAdmin }: {
   const [cos, setCos] = useState<Co[]>([]);
   const [find, setFind] = useState("");
   const [coId, setCoId] = useState<number | null>(null);
+  const [share, setShare] = useState<string | null>(null);
   const [newCo, setNewCo] = useState(false);
   const [co, setCo] = useState({ name: "", email: "", vat_no: "", phone: "", address: "", city: "", zip: "" });
   const [coPrev, setCoPrev] = useState<Any>(null);
@@ -90,7 +92,8 @@ export default function AddCustomer({ onDone, onCancel, isAdmin }: {
       display_name: `${person.first_name} ${person.last_name}`.trim(), person_id: done!.personId } });
     setBusy(false);
     if (error || !data?.ok) return setMsg({ ok: false, text: (data as Any)?.error ?? error?.message ?? "Invite failed" });
-    setMsg({ ok: true, text: `Invite sent to ${done!.email}${data.person_linked ? " — the login belongs to this company" : ""}.` });
+    setShare(data.link ?? null);
+    setMsg({ ok: true, text: `Login created for ${done!.email}${data.person_linked ? " — it belongs to this company" : ""}. Send them the link below.` });
   };
 
   const strong = (m: ZMatch) => m.why.some((w) => w.startsWith("same"));
@@ -178,7 +181,8 @@ export default function AddCustomer({ onDone, onCancel, isAdmin }: {
       {/* 3. done: optional invite through the existing flow */}
       {picked && done && (
         <>
-          {isAdmin && done.email && <button className="mb-btn" disabled={busy} onClick={invite}>Invite {done.email} to the app</button>}
+          {isAdmin && done.email && !share && <button className="mb-btn" disabled={busy} onClick={invite}>Invite {done.email} to the app</button>}
+          {share && done.email && <ShareLink email={done.email} name={`${person.first_name} ${person.last_name}`} link={share} onClose={() => setShare(null)} />}
           <button className="mb-btn p" onClick={() => onDone(picked.id, picked.name)}>Done — use {picked.name}</button>
         </>
       )}
