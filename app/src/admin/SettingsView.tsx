@@ -19,6 +19,7 @@ import { useCallback, useEffect, useState } from "react";
 import { supabase } from "../sync/supabase";
 import { zohoStatusLabel } from "../data/zoho";
 import { useAuth, type Role } from "../auth/AuthProvider";
+import { ShareLink } from "./ShareLink";
 
 type Section = "company" | "email" | "staff" | "places" | "tiers" | "zoho";
 
@@ -296,6 +297,7 @@ function StaffPanel({ flash, fail }: PanelProps) {
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [newRole, setNewRole] = useState<string>("warehouse");
+  const [share, setShare] = useState<{ email: string; name: string | null; link: string } | null>(null);
 
   const call = useCallback(async (body: Record<string, unknown>) => {
     const { data, error } = await supabase.functions.invoke("admin-users", { body });
@@ -325,8 +327,9 @@ function StaffPanel({ flash, fail }: PanelProps) {
   const invite = async () => {
     setBusy("invite");
     try {
-      await call({ action: "invite", email, role: newRole, display_name: name });
-      flash(`Invitation sent to ${email}. They set their own password from the email.`);
+      const d = await call({ action: "invite", email, role: newRole, display_name: name }) as { link: string };
+      setShare({ email: email.trim().toLowerCase(), name, link: d.link });
+      flash(`Login created for ${email}. Now send them the link below.`);
       setEmail(""); setName("");
       await load();
     } catch (e) { fail(e); } finally { setBusy(null); }
@@ -347,6 +350,16 @@ function StaffPanel({ flash, fail }: PanelProps) {
       await call({ action: "set_role", id: u.id, role: r });
       flash(`${u.email} is now ${r}.`);
       await load();
+    } catch (e) { fail(e); } finally { setBusy(null); }
+  };
+
+  const newLink = async (u: StaffUser) => {
+    if (u.id === myId || !u.email) return;
+    setBusy(u.id);
+    try {
+      const d = await call({ action: "resend_invite", email: u.email }) as { link: string };
+      setShare({ email: u.email, name: u.display_name, link: d.link });
+      flash(`New sign-in link for ${u.email}. Any older link no longer works.`);
     } catch (e) { fail(e); } finally { setBusy(null); }
   };
 
@@ -385,13 +398,15 @@ function StaffPanel({ flash, fail }: PanelProps) {
         </p>
         <button className="st-save" disabled={busy === "invite" || !EMAIL_OK.test(email.trim())}
           onClick={invite}>
-          {busy === "invite" ? "Sending…" : "Send invitation"}
+          {busy === "invite" ? "Creating…" : "Create login"}
         </button>
         <p className="st-note">
-          They receive an email and choose their own password. No one — including
-          you — ever sees or sets it.
+          You get a one-time link to send them by WhatsApp or email. Opening it asks
+          them to choose their own password. No one — including you — ever sees or sets it.
         </p>
       </div>
+
+      {share && <ShareLink {...share} onClose={() => setShare(null)} />}
 
       <div className="st-sub">Everyone with access</div>
       {users === null && <div className="st-loading">Loading…</div>}
@@ -417,9 +432,15 @@ function StaffPanel({ flash, fail }: PanelProps) {
             </select>
             {u.id === myId
               ? <span className="st-umeta">you</span>
-              : <button className="st-remove" disabled={busy === u.id} onClick={() => remove(u)}>
-                  Remove
-                </button>}
+              : <>
+                  <button className="st-save" disabled={busy === u.id || !u.email} onClick={() => newLink(u)}
+                    title="A one-time link that lets them choose a new password">
+                    New sign-in link
+                  </button>
+                  <button className="st-remove" disabled={busy === u.id} onClick={() => remove(u)}>
+                    Remove
+                  </button>
+                </>}
           </div>
         </div>
       ))}
