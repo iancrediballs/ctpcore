@@ -13,7 +13,7 @@ The facts for the dev system diagram. Replaces the version given in chat on 23 O
 | **Sales orders, invoices, payments, credit notes, bills, POs** | Zoho Books / Inventory | Links and read-back status only. |
 
 ## Hosting
-- **Vercel:** project `ctp-core` → https://ctpcore.vercel.app (PWA; manual CLI deploys from the repo root; git auto-deploy off).
+- **Vercel:** project `ctpcore`, Pro team `ianiboyai1` → https://app.chinatruckparts.co.za (PWA; a merge to main deploys production; old ctpcore.vercel.app redirects).
 - **Supabase:** project `ctp-core`, ref `hkzmydowyiajkbakxfkj`, region eu-central-1 (Frankfurt), Postgres 17.
   - **Edge functions:**
     - `accept-quote`: accept → linked SO from the estimate;
