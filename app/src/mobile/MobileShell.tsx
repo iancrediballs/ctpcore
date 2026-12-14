@@ -43,6 +43,7 @@ import {
 } from "./orderFilter";
 import "./mobile.css";
 import { useBackClose, replaceUrl } from "./backStack";
+import { AssistantPanel } from "./AssistantPanel";
 
 // ─── shapes (mirror backend.web.ts returns) ──────────────────────────────────
 
@@ -712,6 +713,9 @@ export default function MobileShell() {
   // price below the floor on purpose (the database records it), without seeing the figure.
   const seesCost = false;
   const mayOverrideFloor = role === "sales" || role === "manager" || role === "admin";
+  // 14 Dec 2026 (Ian): the CTP Assistant. Staff first; customers, the site and WhatsApp later.
+  const mayUseAssistant = role === "sales" || role === "manager" || role === "admin";
+  const [aiOpen, setAiOpen] = useState(false);
 
   // ── 0076: price books (Zoho's rebate rates) on the device ──
   // Staff hold every book (ctp_staff); a customer holds only their own (ctp_client_book). Until
@@ -1845,6 +1849,12 @@ const parseRand = (s: string): number => {
               onChange={(e) => { setQ(e.target.value); setTab("find"); }} />
           </div>
         </div>
+        {mayUseAssistant && (
+          <button className="mb-ai-bar" onClick={() => setAiOpen(true)}>
+            <span className="ai-spark">✦</span> Ask the CTP Assistant
+            <span className="ai-hint">text or photo</span>
+          </button>
+        )}
       </div>
       <div className="mb-body">
         <button className="mb-secall" onClick={() => openSection(null)}>
@@ -3641,6 +3651,10 @@ const parseRand = (s: string): number => {
         : tab === "cart" ? (isClient ? cartView : ordersView)
         : listView}
       {sheet}
+      {mayUseAssistant && (
+        <AssistantPanel open={aiOpen} onClose={() => setAiOpen(false)}
+          onOpenPart={(pid) => { setAiOpen(false); void openPart(pid); }} />
+      )}
       {diagram && !hotspotEditor && (
         <DiagramView drawings={drawings} start={diagram.idx} deepPart={diagram.part} canEdit={!isClient} staff={!isClient}
           onClose={() => { setDiagram(null); if (/^#dg=/.test(location.hash)) replaceUrl(location.pathname + location.search); }}
