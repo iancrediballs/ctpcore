@@ -1,12 +1,18 @@
-﻿# Why vercel.json turns git deployments off
+# Where CTP Core is hosted (updated 14 Dec 2026)
 
-The GitHub integration for this repo pointed at Vercel project ianiboyai/ctp-core,
-which is NOT the live site and failed to build on every push from 9 Sep 2026.
-The live https://ctpcore.vercel.app is project ctp-core under account
-ian-33be3d61 (Root Directory = app). Deploy it from the REPO ROOT:
+Live app: https://app.chinatruckparts.co.za
+Vercel project `ctpcore` on the Pro team `ianiboyai1` (Root Directory = app).
+A merge to `main` deploys production automatically through the GitHub
+integration, even though the root vercel.json says `deploymentEnabled: false`.
 
-    npx vercel deploy --prod --scope ian-33be3d61
+Manual deploy, if ever needed, from the REPO ROOT:
+
+    npx vercel deploy --prod --scope ianiboyai1
+
+Old addresses: https://ctpcore.vercel.app (the retired Hobby project `ctp-core`,
+account ian-33be3d61) and https://ctpcore-eight.vercel.app (the Pro project's own
+default URL) send everyone to app.chinatruckparts.co.za. The script that does this
+is in app/index.html. Keep the Hobby project until staff have all moved over,
+but disconnect it from Git so it stops building.
 
 The root .vercelignore uploads only app/ (not Quotes/ or the cost workbooks).
-(The explanation used to live in vercel.json as "$comment"; Vercel CLI 64 rejects
-unknown keys, so it moved here on 2026-10-19.)
