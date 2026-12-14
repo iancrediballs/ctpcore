@@ -11,6 +11,17 @@
     <link rel="icon" type="image/png" href="/icons/icon-192.png" />
     <link rel="apple-touch-icon" href="/icons/icon-192.png" />
     <title>CTP Core</title>
+    <!-- 14 Dec: CTP Core moved to its own domain on the Pro Vercel team. The old
+         addresses (Hobby project + Pro default URL) send everyone, installed PWAs
+         included, to app.chinatruckparts.co.za before the app starts. -->
+    <script>
+      (function () {
+        var oldHosts = ["ctpcore.vercel.app", "ctpcore-eight.vercel.app"];
+        if (oldHosts.indexOf(location.hostname) !== -1) {
+          location.replace("https://app.chinatruckparts.co.za" + location.pathname + location.search + location.hash);
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>
