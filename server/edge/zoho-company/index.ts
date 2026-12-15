@@ -115,6 +115,12 @@ Deno.serve(async (req: Request) => {
       if (body.link_zoho_contact_id) {
         const id = String(body.link_zoho_contact_id);
         if (!zohoMatches.some((m) => m.zoho_contact_id === id)) return json({ ok: false, error: "That Zoho contact was not in the preview" }, 400);
+        // 0104: linking a Zoho contact that CTP already holds must not move it to this rep
+        const { data: held } = await db.from("customer").select("name, rep_user_id")
+          .eq("zoho_contact_id", id).is("deleted_at", null).maybeSingle();
+        if (held && isRep && held.rep_user_id !== actor) {
+          return json({ ok: false, error: `${held.name} is already in CTP Core${held.rep_user_id ? " for another salesperson" : ""} — ask a manager to move them to you` }, 409);
+        }
         contact = (await zoho("GET", `/contacts/${id}`)).contact;   // read only — never edited
         how = "linked";
       } else {
@@ -137,7 +143,7 @@ Deno.serve(async (req: Request) => {
         p_contacts: [{ contact_id: String(contact.contact_id), contact_name: contact.contact_name,
                        company_name: contact.company_name || null, email: contact.email || null }], p_apply: true });
       if (error) throw new Error(`cache: ${error.message}`);
-      const { data: row } = await db.from("customer").select("id, code, name").eq("zoho_contact_id", String(contact.contact_id))
+      const { data: row } = await db.from("customer").select("id, code, name, rep_user_id").eq("zoho_contact_id", String(contact.contact_id))
         .is("deleted_at", null).maybeSingle();
       if (row) {
         await db.from("customer").update({
@@ -145,7 +151,8 @@ Deno.serve(async (req: Request) => {
           phone: contact.phone || c.phone || null,
           billing_address: contact.billing_address ?? null, updated_at: new Date().toISOString(),
           // 0104: the rep who adds a customer owns it; a manager/admin may name the rep
-          ...(isRep ? { rep_user_id: actor }
+          // never re-assign a row that already belongs to someone (the check above, again, after the sync)
+          ...(isRep ? (row.rep_user_id && row.rep_user_id !== actor ? {} : { rep_user_id: actor })
               : typeof body.rep_user_id === "string" && body.rep_user_id ? { rep_user_id: body.rep_user_id } : {}),
         }).eq("id", row.id);
       }

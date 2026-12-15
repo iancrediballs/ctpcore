@@ -34,6 +34,9 @@ begin;
 alter table public.customer add column if not exists rep_user_id uuid
   references public.app_user(id) on delete set null;
 create index if not exists customer_rep_idx on public.customer (rep_user_id) where deleted_at is null;
+-- 0073 grants customer columns one by one, so a new column is invisible to the app until granted.
+-- Writes stay with set_customer_rep (definer) and the insert trigger below.
+grant select (rep_user_id) on public.customer to authenticated;
 
 -- ── 2. helpers ──────────────────────────────────────────────────────────────
 -- true unless the caller is a sales rep who is not this customer's rep (service role: true)

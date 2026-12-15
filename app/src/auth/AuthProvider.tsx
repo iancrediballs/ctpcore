@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { supabase, readStoredSession } from "../sync/supabase";
 import { initialAuthLink, type AuthLink } from "./authIntent";
+import { clearAssistantChats } from "../mobile/assistantStore";
 
 /** Background sync, supplied by the surface rather than imported here.
  *
@@ -127,6 +128,7 @@ export function AuthProvider(
           // account. Local only: the other person's other devices stay signed in.
           if (readStoredSession()) {
             try { await sync?.clear(); } catch (e) { console.error("could not clear local data:", e); }
+            clearAssistantChats();
             await supabase.auth.signOut({ scope: "local" });
           }
         } else {
@@ -197,6 +199,7 @@ export function AuthProvider(
   // (a few seconds online); that is the right trade.
   const signOut = async () => {
     try { await sync?.clear(); } catch (e) { console.error("could not clear local data on sign-out:", e); }
+    clearAssistantChats();
     await supabase.auth.signOut();
   };
 

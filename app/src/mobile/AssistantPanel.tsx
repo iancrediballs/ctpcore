@@ -14,6 +14,8 @@
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "../sync/supabase";
 import { useBackClose } from "./backStack";
+import { useAuth } from "../auth/AuthProvider";
+import { storeKey } from "./assistantStore";
 
 type PartChip = { id: number; sku: string; name: string };
 type ProposalLine = { line_id: number; sku: string; name: string; qty: number; unit_minor: number; from: string; on_order: boolean };
@@ -78,8 +80,6 @@ function ProposalCard({ p, live, busy, onSend }: { p: Proposal; live: boolean; b
     </div>
   );
 }
-const STORE = "ctp.assistant.v1";   // the open chat survives a reload or an app switch (no photos kept)
-
 /** Bold (**x**) and bullet lines, the only Markdown the models really use. Text stays text. */
 function Rich({ text }: { text: string }) {
   return (
@@ -162,6 +162,8 @@ export function AssistantPanel({ open, onClose, onOpenPart, onOpenOrder, dropped
   onDroppedUsed?: () => void;
 }) {
   useBackClose(open, onClose);
+  const { session } = useAuth();
+  const STORE = storeKey(session?.user?.id);
   const saved = useRef<{ thread: string | null; msgs: Msg[] } | null>(null);
   if (saved.current === null) {
     try { saved.current = JSON.parse(localStorage.getItem(STORE) ?? "null") ?? { thread: null, msgs: [] }; }
