@@ -916,3 +916,16 @@ textarea.st-in{resize:vertical;line-height:1.45;font-size:15px}
 .ai-dropzone{position:absolute;inset:0;z-index:5;display:flex;align-items:center;justify-content:center;background:#000a;color:#fff;font-size:20px;font-weight:800;pointer-events:none}
 .ai-pagedrop{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;background:#0009;pointer-events:none}
 .ai-pagedrop div{padding:22px 28px;border:3px dashed var(--amber);border-radius:16px;background:var(--surf);color:var(--txt);font-size:20px;font-weight:800}
+/* assistant navigation + actions (15 Dec audit) */
+.mb-sheet.over-ai{z-index:50}
+.ai-return{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--tab) + var(--safe-b) + 12px);z-index:35;
+  padding:12px 18px;border-radius:999px;border:0;background:var(--amber);color:#111;font-weight:800;font-size:15px;box-shadow:0 6px 20px #0006}
+.ai-cand{display:flex;align-items:stretch;gap:6px;padding:0;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+.ai-cand.best{border-color:var(--amber)}
+.ai-cand-open{flex:1;min-width:0;display:grid;grid-template-columns:auto 1fr;gap:2px 8px;text-align:left;padding:6px 8px;border:0;background:none;color:var(--txt);font-size:14px}
+.ai-use{flex:0 0 auto;margin:6px;padding:0 14px;border-radius:8px;border:0;background:var(--amber);color:#111;font-weight:800}
+.ai-use:disabled{opacity:.45}
+.ai-qacts{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.ai-danger{color:var(--red);border-color:var(--red)}
+.ai-li{display:flex;gap:6px}
+.ai-bul{flex:0 0 auto}

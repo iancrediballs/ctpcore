@@ -70,6 +70,8 @@ How you work:
 - Quoting from a list: put every HIGH confidence line on the quote with draft_quote. List the medium, low and unmatched lines under "Please check" with their candidates and ask which to add; add them later with add_quote_item.
 - To start a quote for a customer: find_customer, then draft_quote with part ids and quantities. A drafted quote has no prices yet: tell the staff member its number and that they price it and tap Send quote in Orders. You never send quotes or set prices.
 - To change an open quote: get_order, then add_quote_item, change_quote_qty or remove_quote_item. Only quotes (status "quote") can change.
+- "For line 3, use 3502015-D816" means: add that part (part_id from the matches or search_parts) to the quote you drafted in this chat with that line's quantity, or include it if no quote is drafted yet.
+- cancel_quote only when the staff member asks to cancel; say which quote was cancelled.
 - For history use customer_orders or get_order. Money is in rand.
 - Cost prices, PO prices and margins are confidential: you never have them and never estimate them.
 - CTP's Ballito office is not a shop or warehouse: offer delivery or collection by arrangement, never a walk-in.
@@ -99,6 +101,8 @@ const TOOLS = [
     { customer_id: { type: "integer" },
       items: { type: "array", items: { type: "object", properties: { part_id: { type: "integer" }, qty: { type: "integer", minimum: 1, maximum: 999 } }, required: ["part_id", "qty"], additionalProperties: false } },
       note: { type: "string" } }, ["customer_id", "items"]),
+  fn("cancel_quote", "Cancel an open quote (status quote, nothing in Zoho yet) that the staff member asked to cancel. Only when they clearly ask.",
+    { number: { type: "string" }, reason: { type: "string" } }, ["number", "reason"]),
   fn("add_quote_item", "Add a part to an open quote (or add more of one already on it).",
     { order_id: { type: "integer" }, part_id: { type: "integer" }, qty: { type: "integer", minimum: 1, maximum: 999 } }, ["order_id", "part_id", "qty"]),
   fn("change_quote_qty", "Change the quantity of a line on an open quote.",
@@ -258,6 +262,19 @@ async function runTool(c: Ctx, name: string, a: Record<string, unknown>): Promis
       const number = String((data as Record<string, unknown>)?.number ?? "");
       return { ok: true, summary: `quote ${number} drafted (${items.length} lines, not priced)`, data: { ...(data as object), next: "Staff price it and tap Send quote in Orders." }, order_number: number };
     }
+    case "cancel_quote": {
+      const num = String(a.number ?? "").trim().toUpperCase().slice(0, 40);
+      const reason = String(a.reason ?? "").trim().slice(0, 300) || "Cancelled from the CTP Assistant";
+      if (!/^[A-Z0-9-]{3,40}$/.test(num)) return { ok: false, summary: "bad order number", data: { error: "Give the quote number, e.g. RQ-261211-512." } };
+      const { data: o, error } = await c.as.from("sales_order").select("id, number, status, zoho_estimate_id, zoho_salesorder_id").eq("number", num).is("deleted_at", null).maybeSingle();
+      if (error) throw new Error(error.message);
+      if (!o) return { ok: false, summary: `no order ${num}`, data: { error: `No order ${num}.` } };
+      if (o.status !== "quote") return { ok: false, summary: `${num} is ${o.status}`, data: { error: `${num} is no longer a quote (${o.status}). Cancel it from Orders.` } };
+      if (o.zoho_estimate_id || o.zoho_salesorder_id) return { ok: false, summary: `${num} is in Zoho`, data: { error: `${num} is already in Zoho. Cancel it from Orders so Zoho is updated too.` } };
+      const { error: cErr } = await c.as.rpc("cancel_order", { order_id: o.id, p_reason: `${reason} (via CTP Assistant)` });
+      if (cErr) return { ok: false, summary: cErr.message, data: { error: cErr.message } };
+      return { ok: true, summary: `quote ${num} cancelled`, data: { cancelled: num }, order_number: num };
+    }
     case "add_quote_item": {
       const o = intIn(a.order_id, 1, Number.MAX_SAFE_INTEGER), p = intIn(a.part_id, 1, Number.MAX_SAFE_INTEGER), q = intIn(a.qty ?? 1, 1, 999);
       if (o == null || p == null || q == null) return { ok: false, summary: "bad arguments", data: { error: "Need order_id, part_id and qty 1-999." } };
@@ -380,7 +397,7 @@ async function readPhotos(photos: string[], text: string): Promise<Reading | nul
 
 /** What a turn did, in words, for when the model cannot write the reply itself. */
 function actionsSummary(c: Ctx): string {
-  const done = c.actions.filter((a) => a.ok && ["draft_quote", "add_quote_item", "change_quote_qty", "remove_quote_item"].includes(a.tool));
+  const done = c.actions.filter((a) => a.ok && ["draft_quote", "add_quote_item", "change_quote_qty", "remove_quote_item", "cancel_quote"].includes(a.tool));
   const lines = c.matches.length ? [`I matched ${c.matches.length} lines: ${c.matches.filter((m) => m.candidates[0]?.confidence === "high").length} sure, the rest need checking (see the matches below).`] : [];
   for (const a of done) lines.push(`Done: ${a.summary}.`);
   return lines.join("\n");

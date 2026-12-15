@@ -49,7 +49,23 @@ async function shrink(file: File): Promise<string> {
   }
 }
 
-const WRITES = new Set(["draft_quote", "add_quote_item", "change_quote_qty", "remove_quote_item"]);
+const WRITES = new Set(["draft_quote", "add_quote_item", "change_quote_qty", "remove_quote_item", "cancel_quote"]);
+const STORE = "ctp.assistant.v1";   // the open chat survives a reload or an app switch (no photos kept)
+
+/** Bold (**x**) and bullet lines, the only Markdown the models really use. Text stays text. */
+function Rich({ text }: { text: string }) {
+  return (
+    <>
+      {text.split("\n").map((line, i) => {
+        const bullet = /^\s*([-*•]|\d+[.)])\s+/.exec(line);
+        const body = bullet ? line.slice(bullet[0].length) : line.replace(/^#+\s+/, "");
+        const parts = body.split(/(\*\*[^*]+\*\*)/g).map((p, j) =>
+          /^\*\*[^*]+\*\*$/.test(p) ? <b key={j}>{p.slice(2, -2)}</b> : <span key={j}>{p}</span>);
+        return <div key={i} className={bullet ? "ai-li" : undefined}>{bullet ? <span className="ai-bul">•</span> : null}{parts}{!line && "\u00a0"}</div>;
+      })}
+    </>
+  );
+}
 const CONF_LABEL = { high: "Sure", medium: "Check", low: "Unsure" } as const;
 
 /** Errors the phone itself causes, in words a rep can act on. */
@@ -61,7 +77,7 @@ function friendly(e: unknown): string {
 }
 
 /** One list line and its likely parts: the best one first, tap any to open it. */
-function MatchCard({ m, onOpenPart }: { m: MatchLine; onOpenPart: (id: number) => void }) {
+function MatchCard({ m, onOpenPart, onUse, busy }: { m: MatchLine; onOpenPart: (id: number) => void; onUse: (text: string) => void; busy: boolean }) {
   const best = m.candidates[0];
   const conf = best?.confidence ?? "none";
   return (
@@ -77,11 +93,17 @@ function MatchCard({ m, onOpenPart }: { m: MatchLine; onOpenPart: (id: number) =
       {m.candidates.length > 0 && (
         <div className="ai-cands">
           {m.candidates.slice(0, 3).map((cd, i) => (
-            <button key={cd.part_id} className={"ai-cand" + (i === 0 ? " best" : "")} onClick={() => onOpenPart(cd.part_id)} title={cd.why}>
-              <span className="mb-mono">{cd.sku}</span>
-              <span className="ai-cand-name">{cd.name}</span>
-              <span className="ai-cand-why">{cd.score}% · {cd.why}{cd.in_stock === false ? " · not in stock" : ""}</span>
-            </button>
+            <div key={cd.part_id} className={"ai-cand" + (i === 0 ? " best" : "")}>
+              <button className="ai-cand-open" onClick={() => onOpenPart(cd.part_id)} title="Open the part (Back returns here)">
+                <span className="mb-mono">{cd.sku}</span>
+                <span className="ai-cand-name">{cd.name}</span>
+                <span className="ai-cand-why">{cd.score}% · {cd.why}{cd.in_stock === false ? " · not in stock" : ""}</span>
+              </button>
+              {conf !== "high" && (
+                <button className="ai-use" disabled={busy}
+                  onClick={() => onUse(`For line ${m.ref}, use ${cd.sku}${m.qty ? ` × ${m.qty}` : ""}.`)}>Use</button>
+              )}
+            </div>
           ))}
         </div>
       )}
@@ -100,24 +122,46 @@ export function imageFiles(list: FileList | DataTransferItemList | null | undefi
   return out;
 }
 
-export function AssistantPanel({ open, onClose, onOpenPart, dropped, onDroppedUsed }: {
+export function AssistantPanel({ open, onClose, onOpenPart, onOpenOrder, dropped, onDroppedUsed }: {
   open: boolean;
   onClose: () => void;
+  /** opens the part sheet ON TOP of the chat: Back comes straight back here */
   onOpenPart: (partId: number) => void;
+  /** goes to that order in Orders; Back (or "Back to Assistant") comes back here */
+  onOpenOrder: (number: string) => void;
   /** photos dropped on a page or the Assistant bar, waiting to be attached */
   dropped?: File[] | null;
   onDroppedUsed?: () => void;
 }) {
   useBackClose(open, onClose);
-  const [msgs, setMsgs] = useState<Msg[]>([]);
+  const saved = useRef<{ thread: string | null; msgs: Msg[] } | null>(null);
+  if (saved.current === null) {
+    try { saved.current = JSON.parse(localStorage.getItem(STORE) ?? "null") ?? { thread: null, msgs: [] }; }
+    catch { saved.current = { thread: null, msgs: [] }; }
+  }
+  const [msgs, setMsgs] = useState<Msg[]>(saved.current!.msgs);
   const [text, setText] = useState("");
   const [photos, setPhotos] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const thread = useRef<string | null>(null);
+  const thread = useRef<string | null>(saved.current!.thread);
+  const [elapsed, setElapsed] = useState(0);
   const fileRef = useRef<HTMLInputElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [msgs, busy]);
+  useEffect(() => {
+    // keep the last 40 messages, without photos (a photo is ~200 KB) or retry payloads
+    try {
+      localStorage.setItem(STORE, JSON.stringify({ thread: thread.current,
+        msgs: msgs.slice(-40).map((m) => ({ ...m, photos: m.photos?.length ? [] : undefined, retry: undefined })) }));
+    } catch { /* storage full or blocked: the chat still works, it just won't survive a reload */ }
+  }, [msgs]);
+  useEffect(() => {
+    if (!busy) { setElapsed(0); return; }
+    const t0 = Date.now();
+    const id = window.setInterval(() => setElapsed(Math.round((Date.now() - t0) / 1000)), 1000);
+    return () => window.clearInterval(id);
+  }, [busy]);
 
   const [dragging, setDragging] = useState(false);
 
@@ -141,16 +185,17 @@ export function AssistantPanel({ open, onClose, onOpenPart, dropped, onDroppedUs
     }
   }
 
-  async function send(again?: { text: string; photos: string[] }) {
+  async function send(again?: { text: string; photos: string[] }, asNew = false) {
     const t = again ? again.text : text.trim();
     const sent = again ? again.photos : photos;
     if (busy || (!t && sent.length === 0)) return;
-    if (again) setMsgs((m) => m.filter((x) => x.retry !== again));
+    if (again && asNew) setMsgs((m) => [...m, { who: "me", text: t }]);
+    else if (again) setMsgs((m) => m.filter((x) => x.retry !== again));
     else {
       setMsgs((m) => [...m, { who: "me", text: t, photos: sent }]);
       setText(""); setPhotos([]);
     }
-    setBusy(true);
+    setBusy(true); sending.current = true;
     try {
       const { data, error } = await supabase.functions.invoke("assistant", {
         body: { thread_id: thread.current, text: t, photos: sent },
@@ -171,11 +216,17 @@ export function AssistantPanel({ open, onClose, onOpenPart, dropped, onDroppedUs
     } catch (e) {
       setMsgs((m) => [...m, { who: "err", text: friendly(e), retry: { text: t, photos: sent } }]);
     } finally {
-      setBusy(false);
+      setBusy(false); sending.current = false;
     }
   }
 
-  function newChat() { thread.current = null; setMsgs([]); setText(""); setPhotos([]); }
+  function newChat() {
+    thread.current = null; setMsgs([]); setText(""); setPhotos([]);
+    try { localStorage.removeItem(STORE); } catch { /* ignore */ }
+  }
+  const sending = useRef(false);
+  /** a tap on Use / Cancel quote: sends a short instruction as if typed */
+  function quick(t: string) { if (!busy && !sending.current) void send({ text: t, photos: [] }, true); }
 
   return (
     <div className={"mb-sheet ai-sheet" + (open ? " open" : "") + (dragging ? " ai-dragging" : "")} aria-hidden={!open}
@@ -189,7 +240,7 @@ export function AssistantPanel({ open, onClose, onOpenPart, dropped, onDroppedUs
         <button className="mb-chip" onClick={newChat} disabled={busy}>New chat</button>
       </div>
 
-      <div className="ai-body">
+      <div className="ai-body" aria-live="polite">
         {msgs.length === 0 && (
           <div className="ai-empty">
             <p>Ask about parts, stock, customers and orders, or send a photo of a part, label or handwritten list.</p>
@@ -206,7 +257,7 @@ export function AssistantPanel({ open, onClose, onOpenPart, dropped, onDroppedUs
         {msgs.map((m, i) => (
           <div key={i} className={"ai-msg " + m.who}>
             {m.photos?.length ? <div className="ai-photos">{m.photos.map((p, j) => <img key={j} src={p} alt="" />)}</div> : null}
-            {m.text && <div className="ai-text">{m.text}</div>}
+            {m.text && <div className="ai-text">{m.who === "ai" ? <Rich text={m.text} /> : m.text}</div>}
             {m.retry && <button className="mb-chip ai-retry" onClick={() => void send(m.retry)} disabled={busy}>↻ Retry</button>}
             {m.matches?.length ? (
               <div className="ai-matches">
@@ -215,11 +266,22 @@ export function AssistantPanel({ open, onClose, onOpenPart, dropped, onDroppedUs
                   {m.matches.filter((x) => x.candidates[0] && x.candidates[0].confidence !== "high").length} to check ·{" "}
                   {m.matches.filter((x) => !x.candidates.length).length} not found
                 </div>
-                {m.matches.map((x, j) => <MatchCard key={j} m={x} onOpenPart={onOpenPart} />)}
+                {m.matches.map((x, j) => <MatchCard key={j} m={x} onOpenPart={onOpenPart} onUse={quick} busy={busy} />)}
               </div>
             ) : null}
             {m.actions?.filter((a) => WRITES.has(a.tool)).map((a, j) => (
-              <div key={j} className={"ai-action" + (a.ok ? "" : " bad")}>{a.ok ? "✓ " : "✕ "}{a.summary}</div>
+              <div key={j} className={"ai-action" + (a.ok ? "" : " bad")}>
+                {a.ok ? "✓ " : "✕ "}{a.summary}
+                {a.ok && a.order_number && a.tool !== "cancel_quote" && (
+                  <span className="ai-qacts">
+                    <button className="mb-chip" onClick={() => onOpenOrder(a.order_number!)}>Open {a.order_number} in Orders</button>
+                    {i === msgs.length - 1 && (
+                      <button className="mb-chip ai-danger" disabled={busy}
+                        onClick={() => { if (window.confirm(`Cancel quote ${a.order_number}?`)) quick(`Cancel quote ${a.order_number}. Reason: not needed.`); }}>Cancel quote</button>
+                    )}
+                  </span>
+                )}
+              </div>
             ))}
             {m.parts?.length && !m.matches?.length ? (
               <div className="ai-parts">
@@ -232,7 +294,12 @@ export function AssistantPanel({ open, onClose, onOpenPart, dropped, onDroppedUs
             ) : null}
           </div>
         ))}
-        {busy && <div className="ai-msg ai"><div className="ai-text ai-dots">Thinking…</div></div>}
+        {busy && (
+          <div className="ai-msg ai"><div className="ai-text ai-dots">
+            Working… {elapsed > 2 ? `${elapsed}s` : ""}
+            {elapsed > 12 && <div className="ai-small">A photographed list takes 20–60 seconds: every line is read and matched.</div>}
+          </div></div>
+        )}
         <div ref={endRef} />
       </div>
 

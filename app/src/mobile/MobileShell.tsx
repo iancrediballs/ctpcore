@@ -718,6 +718,11 @@ export default function MobileShell() {
   const [aiOpen, setAiOpen] = useState(false);
   // Ian, 15 Dec: drag photos onto any page (or the Assistant bar) to ask the Assistant.
   const [aiDropped, setAiDropped] = useState<File[] | null>(null);
+  // Ian, 15 Dec: leaving the Assistant for an order must come back to it with Back.
+  const [aiReturn, setAiReturn] = useState(false);
+  const [aiOrderNo, setAiOrderNo] = useState<string | null>(null);
+  useEffect(() => { if (aiOpen) setAiReturn(false); }, [aiOpen]);
+  useEffect(() => { if (tab !== "cart") setAiReturn(false); }, [tab]);   // moved on: drop the way back
   const [pageDrag, setPageDrag] = useState(false);
   useEffect(() => {
     if (!mayUseAssistant) return;
@@ -1852,6 +1857,25 @@ const parseRand = (s: string): number => {
 
   // Ian, 15 Dec: the Assistant bar sits at the top of every page (Home, Find, Orders,
   // Shelf, This device), right under the brand row, for sales, managers and admins.
+  // Registered after the tab's own Back layer, so Back from Orders returns to the chat first.
+  useBackClose(aiReturn, () => { setAiReturn(false); setAiOpen(true); });
+  const openOrderFromAi = (number: string) => {
+    setAiOpen(false); setSheetOpen(false); setTab("cart"); setAiOrderNo(number); setAiReturn(true); loadOrders();
+  };
+  // A just-drafted quote reaches this phone a few seconds later: look again a few times.
+  useEffect(() => {
+    if (!aiOrderNo) return;
+    const o = orders?.find((x) => x.number === aiOrderNo);
+    if (o) {
+      setOpenOrder(o.id); setAiOrderNo(null);
+      window.setTimeout(() => document.querySelector(`[data-ord="${o.id}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" }), 120);
+      return;
+    }
+    let tries = 0;
+    const id = window.setInterval(() => { if (++tries > 6) { window.clearInterval(id); setAiOrderNo(null); } else loadOrders(); }, 2500);
+    return () => window.clearInterval(id);
+  }, [aiOrderNo, orders, loadOrders]);
+
   const aiBar = mayUseAssistant ? (
     <button className="mb-ai-bar" onClick={() => setAiOpen(true)}>
       <span className="ai-spark">✦</span> Ask the CTP Assistant
@@ -2534,7 +2558,7 @@ const parseRand = (s: string): number => {
                 const open = openOrder === o.id;
                 const st = orderStage(o);
                 return (
-                  <div className={"mb-rows mb-ord " + st.cls} key={o.id} style={{ marginBottom: 12 }}>
+                  <div className={"mb-rows mb-ord " + st.cls} key={o.id} data-ord={o.id} style={{ marginBottom: 12 }}>
                     <button className="mb-row" style={{ width: "100%", background: "none", border: 0, textAlign: "left" }}
                       onClick={() => { setOpenOrder(open ? null : o.id); setDraftPrices({}); if (!open) void syncOrderFromZoho(o); }}>
                       <span style={{ flex: 1, minWidth: 0 }}>
@@ -2885,7 +2909,7 @@ const parseRand = (s: string): number => {
                 const when = o.invoiced_at ?? o.fulfilled_at ?? o.created_at;
                 const st = orderStage(o);
                 return (
-                  <div className={"mb-rows mb-ord " + st.cls} key={o.id} style={{ marginBottom: 12 }}>
+                  <div className={"mb-rows mb-ord " + st.cls} key={o.id} data-ord={o.id} style={{ marginBottom: 12 }}>
                     <button className="mb-row" style={{ width: "100%", background: "none", border: 0, textAlign: "left" }}
                       onClick={() => { setOpenOrder(open ? null : o.id); setDraftPrices({}); if (!open) void syncOrderFromZoho(o); }}>
                       <span style={{ flex: 1, minWidth: 0 }}>
@@ -3314,7 +3338,7 @@ const parseRand = (s: string): number => {
   // behaviour Ian asked us to get rid of. So the sheet rises above the drawing
   // instead, and closing it puts you back on the same drawing, same zoom.
   const sheet = (
-    <div className={"mb-sheet" + (sheetOpen ? " open" : "") + (diagram || viewer || hotspotEditor ? " over-lightbox" : "")}>
+    <div className={"mb-sheet" + (sheetOpen ? " open" : "") + (diagram || viewer || hotspotEditor ? " over-lightbox" : "") + (aiOpen ? " over-ai" : "")}>
       {d && (
         <>
           <div className="mb-shead">
@@ -3680,8 +3704,12 @@ const parseRand = (s: string): number => {
       {sheet}
       {mayUseAssistant && (
         <AssistantPanel open={aiOpen} onClose={() => setAiOpen(false)}
-          onOpenPart={(pid) => { setAiOpen(false); void openPart(pid); }}
+          onOpenPart={(pid) => { void openPart(pid); }}
+          onOpenOrder={openOrderFromAi}
           dropped={aiDropped} onDroppedUsed={() => setAiDropped(null)} />
+      )}
+      {mayUseAssistant && aiReturn && !aiOpen && (
+        <button className="ai-return" onClick={() => setAiOpen(true)}>‹ ✦ Back to Assistant</button>
       )}
       {mayUseAssistant && pageDrag && !aiOpen && (
         <div className="ai-pagedrop"><div>✦ Drop photos to ask the CTP Assistant</div></div>
