@@ -89,10 +89,24 @@ function MatchCard({ m, onOpenPart }: { m: MatchLine; onOpenPart: (id: number) =
   );
 }
 
-export function AssistantPanel({ open, onClose, onOpenPart }: {
+/** Image files out of a drop or a paste (anything else is ignored). */
+export function imageFiles(list: FileList | DataTransferItemList | null | undefined): File[] {
+  if (!list) return [];
+  const out: File[] = [];
+  for (const it of Array.from(list as ArrayLike<File | DataTransferItem>)) {
+    const f = it instanceof File ? it : it.kind === "file" ? it.getAsFile() : null;
+    if (f && f.type.startsWith("image/")) out.push(f);
+  }
+  return out;
+}
+
+export function AssistantPanel({ open, onClose, onOpenPart, dropped, onDroppedUsed }: {
   open: boolean;
   onClose: () => void;
   onOpenPart: (partId: number) => void;
+  /** photos dropped on a page or the Assistant bar, waiting to be attached */
+  dropped?: File[] | null;
+  onDroppedUsed?: () => void;
 }) {
   useBackClose(open, onClose);
   const [msgs, setMsgs] = useState<Msg[]>([]);
@@ -105,10 +119,20 @@ export function AssistantPanel({ open, onClose, onOpenPart }: {
 
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [msgs, busy]);
 
-  async function addPhotos(files: FileList | null) {
+  const [dragging, setDragging] = useState(false);
+
+  useEffect(() => {
+    if (dropped?.length) { void addPhotos(dropped); onDroppedUsed?.(); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dropped]);
+
+  async function addPhotos(files: FileList | File[] | null) {
     if (!files) return;
+    const all = Array.from(files).filter((f) => f.type.startsWith("image/"));
+    if (!all.length) { setMsgs((m) => [...m, { who: "err", text: "Only photos can be added (JPEG, PNG or WebP)." }]); return; }
     const room = MAX_PHOTOS - photos.length;
-    const picked = Array.from(files).slice(0, Math.max(0, room));
+    if (all.length > room) setMsgs((m) => [...m, { who: "err", text: `Up to ${MAX_PHOTOS} photos per message: the first ${Math.max(0, room)} were added.` }]);
+    const picked = all.slice(0, Math.max(0, room));
     try {
       const shrunk = await Promise.all(picked.map(shrink));
       setPhotos((p) => [...p, ...shrunk].slice(0, MAX_PHOTOS));
@@ -154,7 +178,11 @@ export function AssistantPanel({ open, onClose, onOpenPart }: {
   function newChat() { thread.current = null; setMsgs([]); setText(""); setPhotos([]); }
 
   return (
-    <div className={"mb-sheet ai-sheet" + (open ? " open" : "")} aria-hidden={!open}>
+    <div className={"mb-sheet ai-sheet" + (open ? " open" : "") + (dragging ? " ai-dragging" : "")} aria-hidden={!open}
+      onDragOver={(e) => { if (Array.from(e.dataTransfer.types).includes("Files")) { e.preventDefault(); e.stopPropagation(); setDragging(true); } }}
+      onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false); }}
+      onDrop={(e) => { e.preventDefault(); e.stopPropagation(); setDragging(false); void addPhotos(imageFiles(e.dataTransfer.files)); }}>
+      {dragging && <div className="ai-dropzone">Drop photos to add them</div>}
       <div className="ai-head">
         <button className="mb-back" onClick={onClose} aria-label="Close"><span className="mb-back-i">‹</span>Back</button>
         <div className="ai-title">CTP Assistant</div>
@@ -222,8 +250,9 @@ export function AssistantPanel({ open, onClose, onOpenPart }: {
           <button className="ai-cam" onClick={() => fileRef.current?.click()} disabled={busy || photos.length >= MAX_PHOTOS} aria-label="Add photo">📷</button>
           <input ref={fileRef} type="file" accept="image/*" multiple hidden
             onChange={(e) => { void addPhotos(e.target.files); e.target.value = ""; }} />
-          <textarea className="ai-input" rows={1} value={text} placeholder="Ask the assistant…"
+          <textarea className="ai-input" rows={1} value={text} placeholder="Ask, or drop / paste photos…"
             onChange={(e) => setText(e.target.value)}
+            onPaste={(e) => { const f = imageFiles(e.clipboardData?.items); if (f.length) { e.preventDefault(); void addPhotos(f); } }}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); } }} />
           <button className="ai-send" onClick={() => void send()} disabled={busy || (!text.trim() && photos.length === 0)}>Send</button>
         </div>

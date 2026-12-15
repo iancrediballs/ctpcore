@@ -911,3 +911,8 @@ textarea.st-in{resize:vertical;line-height:1.45;font-size:15px}
 .ai-cand.best{border-color:var(--amber)}
 .ai-cand-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ai-cand-why{grid-column:1 / -1;font-size:12px;color:var(--dim)}
+/* assistant drag and drop (15 Dec) */
+.ai-sheet.ai-dragging{outline:3px dashed var(--amber);outline-offset:-8px}
+.ai-dropzone{position:absolute;inset:0;z-index:5;display:flex;align-items:center;justify-content:center;background:#000a;color:#fff;font-size:20px;font-weight:800;pointer-events:none}
+.ai-pagedrop{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;background:#0009;pointer-events:none}
+.ai-pagedrop div{padding:22px 28px;border:3px dashed var(--amber);border-radius:16px;background:var(--surf);color:var(--txt);font-size:20px;font-weight:800}

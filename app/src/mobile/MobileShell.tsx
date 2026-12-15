@@ -43,7 +43,7 @@ import {
 } from "./orderFilter";
 import "./mobile.css";
 import { useBackClose, replaceUrl } from "./backStack";
-import { AssistantPanel } from "./AssistantPanel";
+import { AssistantPanel, imageFiles } from "./AssistantPanel";
 
 // ─── shapes (mirror backend.web.ts returns) ──────────────────────────────────
 
@@ -716,6 +716,25 @@ export default function MobileShell() {
   // 14 Dec 2026 (Ian): the CTP Assistant. Staff first; customers, the site and WhatsApp later.
   const mayUseAssistant = role === "sales" || role === "manager" || role === "admin";
   const [aiOpen, setAiOpen] = useState(false);
+  // Ian, 15 Dec: drag photos onto any page (or the Assistant bar) to ask the Assistant.
+  const [aiDropped, setAiDropped] = useState<File[] | null>(null);
+  const [pageDrag, setPageDrag] = useState(false);
+  useEffect(() => {
+    if (!mayUseAssistant) return;
+    const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
+    const over = (e: DragEvent) => { if (hasFiles(e)) { e.preventDefault(); setPageDrag(true); } };
+    const leave = (e: DragEvent) => { if (!e.relatedTarget) setPageDrag(false); };
+    const drop = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault(); setPageDrag(false);
+      const files = imageFiles(e.dataTransfer?.files);
+      if (files.length) { setAiDropped(files); setAiOpen(true); }
+    };
+    window.addEventListener("dragover", over);
+    window.addEventListener("dragleave", leave);
+    window.addEventListener("drop", drop);
+    return () => { window.removeEventListener("dragover", over); window.removeEventListener("dragleave", leave); window.removeEventListener("drop", drop); };
+  }, [mayUseAssistant]);
 
   // ── 0076: price books (Zoho's rebate rates) on the device ──
   // Staff hold every book (ctp_staff); a customer holds only their own (ctp_client_book). Until
@@ -1831,6 +1850,15 @@ const parseRand = (s: string): number => {
     openSection(code);
   };
 
+  // Ian, 15 Dec: the Assistant bar sits at the top of every page (Home, Find, Orders,
+  // Shelf, This device), right under the brand row, for sales, managers and admins.
+  const aiBar = mayUseAssistant ? (
+    <button className="mb-ai-bar" onClick={() => setAiOpen(true)}>
+      <span className="ai-spark">✦</span> Ask the CTP Assistant
+      <span className="ai-hint">text, photo or drop</span>
+    </button>
+  ) : null;
+
   const homeView = (
     <div className="mb-view">
       <div className="mb-top">
@@ -1840,6 +1868,7 @@ const parseRand = (s: string): number => {
           <SyncBadge />
           {cartBtn}
         </div>
+        {aiBar}
         <div className="mb-searchwrap">
           <div className="mb-sbox">
             <IcSearch />
@@ -1849,12 +1878,6 @@ const parseRand = (s: string): number => {
               onChange={(e) => { setQ(e.target.value); setTab("find"); }} />
           </div>
         </div>
-        {mayUseAssistant && (
-          <button className="mb-ai-bar" onClick={() => setAiOpen(true)}>
-            <span className="ai-spark">✦</span> Ask the CTP Assistant
-            <span className="ai-hint">text or photo</span>
-          </button>
-        )}
       </div>
       <div className="mb-body">
         <button className="mb-secall" onClick={() => openSection(null)}>
@@ -1895,6 +1918,7 @@ const parseRand = (s: string): number => {
           <SyncBadge />
           {cartBtn}
         </div>
+        {aiBar}
         {tab === "find" && (
           <div className="mb-searchwrap">
             <div className="mb-sbox">
@@ -2010,6 +2034,7 @@ const parseRand = (s: string): number => {
           <SyncBadge />
           {cartBtn}
         </div>
+        {aiBar}
       </div>
       <div className="mb-body">
         {!isClient && (role === "manager" || role === "admin") && (
@@ -2404,6 +2429,7 @@ const parseRand = (s: string): number => {
           <SyncBadge />
           {cartBtn}
         </div>
+        {aiBar}
       </div>
       <div className="mb-body">
         {/* 0053 — COUNTER SALE.
@@ -3017,6 +3043,7 @@ const parseRand = (s: string): number => {
           <SyncBadge />
           {cartBtn}
         </div>
+        {aiBar}
       </div>
       <div className="mb-body">
         {cart.length === 0 ? (
@@ -3653,7 +3680,11 @@ const parseRand = (s: string): number => {
       {sheet}
       {mayUseAssistant && (
         <AssistantPanel open={aiOpen} onClose={() => setAiOpen(false)}
-          onOpenPart={(pid) => { setAiOpen(false); void openPart(pid); }} />
+          onOpenPart={(pid) => { setAiOpen(false); void openPart(pid); }}
+          dropped={aiDropped} onDroppedUsed={() => setAiDropped(null)} />
+      )}
+      {mayUseAssistant && pageDrag && !aiOpen && (
+        <div className="ai-pagedrop"><div>✦ Drop photos to ask the CTP Assistant</div></div>
       )}
       {diagram && !hotspotEditor && (
         <DiagramView drawings={drawings} start={diagram.idx} deepPart={diagram.part} canEdit={!isClient} staff={!isClient}
