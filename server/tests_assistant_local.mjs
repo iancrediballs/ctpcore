@@ -1,7 +1,7 @@
 // node --experimental-strip-types server/tests_assistant_local.mjs
 // Tests the assistant's pure helpers: the price lock, search escaping and input checks.
 import assert from "node:assert/strict";
-import { stripSecrets, searchTerm, rands, intIn, quoteItems, photoOk, parseArgs } from "./edge/assistant/lib.ts";
+import { stripSecrets, searchTerm, rands, intIn, quoteItems, photoOk, parseArgs, listLines, numberPattern, baseNumber, looseJson, retryable, confidence } from "./edge/assistant/lib.ts";
 
 let n = 0;
 const t = (name, f) => { f(); n++; console.log("ok", name); };
@@ -42,5 +42,36 @@ t("photos must be small image data URLs", () => {
 });
 t("parseArgs survives broken JSON", () => {
   assert.deepEqual(parseArgs('{"a":1}'), { a: 1 }); assert.deepEqual(parseArgs("{bad"), {}); assert.deepEqual(parseArgs("[1]"), {});
+});
+t("list lines are cleaned and need a number or a description", () => {
+  assert.deepEqual(listLines([{ number: " 3502015  D816 ", qty: "2" }, { description: "brake drum" }, { qty: 3 }, "5401010-A01"]), [
+    { ref: "1", number: "3502015 D816", description: "", qty: 2 },
+    { ref: "2", number: "", description: "brake drum", qty: null },
+    { ref: "4", number: "5401010-A01", description: "", qty: null },
+  ]);
+  assert.equal(listLines([]), null);
+  assert.equal(listLines("x"), null);
+  assert.equal(listLines(Array(80).fill({ number: "1" })).length, 60);
+});
+t("number patterns ignore punctuation and cannot break the filter", () => {
+  assert.equal(numberPattern("3502015 D816"), "*3502015*D816*");
+  assert.equal(numberPattern("3502015-d816"), "*3502015*D816*");
+  assert.equal(numberPattern("a),sku.eq.(b"), "*A*SKU*EQ*B*");
+  assert.equal(numberPattern("--"), "");
+});
+t("base numbers", () => {
+  assert.equal(baseNumber("3502015-D816"), "3502015");
+  assert.equal(baseNumber("FAW 3502015D816"), "3502015");
+  assert.equal(baseNumber("A01"), null);
+});
+t("looseJson reads fenced or wrapped JSON", () => {
+  assert.deepEqual(looseJson('Here:\n```json\n{"kind":"list","lines":[]}\n```'), { kind: "list", lines: [] });
+  assert.equal(looseJson("no json"), null);
+  assert.equal(looseJson("{broken"), null);
+});
+t("retryable statuses and confidence bands", () => {
+  assert.ok(retryable(429) && retryable(503) && retryable(0));
+  assert.ok(!retryable(400) && !retryable(401));
+  assert.equal(confidence(100), "high"); assert.equal(confidence(70), "medium"); assert.equal(confidence(40), "low");
 });
 console.log(`${n} passed`);

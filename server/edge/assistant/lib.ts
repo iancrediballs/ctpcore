@@ -74,3 +74,59 @@ export function parseArgs(raw: unknown): Record<string, unknown> {
     return {};
   }
 }
+
+/** One line of a parts list, as the model or the photo reader wrote it. */
+export type ListLine = { ref: string; number: string; description: string; qty: number | null };
+
+/** The lines a model passed to match_parts, cleaned: 1..60 lines, each with a number or a
+ *  description. Returns null when nothing usable is left. */
+export function listLines(raw: unknown): ListLine[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: ListLine[] = [];
+  for (const [i, it] of raw.slice(0, 60).entries()) {
+    const o = (it && typeof it === "object" ? it : { number: it }) as Record<string, unknown>;
+    const number = String(o.number ?? o.part_number ?? "").replace(/\s+/g, " ").trim().slice(0, 60);
+    const description = String(o.description ?? o.name ?? "").replace(/\s+/g, " ").trim().slice(0, 120);
+    if (!number && !description) continue;
+    const ref = String(o.ref ?? o.line ?? i + 1).trim().slice(0, 12) || String(i + 1);
+    out.push({ ref, number, description, qty: intIn(o.qty ?? o.quantity, 1, 999) });
+  }
+  return out.length ? out : null;
+}
+
+/** A part number as a PostgREST ilike pattern that ignores how it was punctuated:
+ *  "3502015 D816" → "*3502015*D816*", which also finds 3502015-D816 and 3502015D816. */
+export function numberPattern(raw: unknown): string {
+  const groups = String(raw ?? "").toUpperCase().match(/[A-Z0-9]+/g) ?? [];
+  return groups.length ? `*${groups.join("*")}*`.slice(0, 80) : "";
+}
+
+/** The base of a FAW-style number (its first run of 6+ digits), e.g. 3502015 from 3502015-D816. */
+export function baseNumber(raw: unknown): string | null {
+  const m = String(raw ?? "").replace(/[^A-Za-z0-9]/g, "").match(/[0-9]{6,}/);
+  return m ? m[0] : null;
+}
+
+/** The first JSON object in a model's text (it may wrap it in ```json fences or prose). */
+export function looseJson(text: unknown): Record<string, unknown> | null {
+  const s = String(text ?? "");
+  const start = s.indexOf("{");
+  const end = s.lastIndexOf("}");
+  if (start < 0 || end <= start) return null;
+  try {
+    const v = JSON.parse(s.slice(start, end + 1));
+    return v && typeof v === "object" && !Array.isArray(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/** HTTP statuses worth one more try: timeouts, rate limits and provider errors. */
+export function retryable(status: number): boolean {
+  return status === 0 || status === 408 || status === 409 || status === 425 || status === 429 || status >= 500;
+}
+
+/** high / medium / low, from a 0-100 match score (same cut-offs as the SQL). */
+export function confidence(score: number): "high" | "medium" | "low" {
+  return score >= 85 ? "high" : score >= 60 ? "medium" : "low";
+}
