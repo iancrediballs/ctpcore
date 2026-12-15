@@ -1239,6 +1239,12 @@ Deno.serve(async (req: Request) => {
   // but the record id and re-reads it from Zoho, so it is the one action open to that caller.
   const who = body.action === "hook" ? { ok: true, actor: null as string | null, manager: false, admin: false } : await authorise(req, db);
   if (!who.ok) return json({ error: "Staff only" }, who.actor ? 403 : 401);
+  // 0104: a sales rep acts only on their own customers' orders
+  if (who.actor && (body.order_id != null || body.customer_id != null)) {
+    const kind = body.order_id != null ? "order" : "customer";
+    const { error: gErr } = await db.rpc("rep_guard", { p_kind: kind, p_id: Number(body.order_id ?? body.customer_id), p_user: who.actor });
+    if (gErr?.code === "42501") return json({ ok: false, error: gErr.message }, 403);
+  }
 
   const log: Logger = async (r) => { await db.from("zoho_push_log").insert({ ...r, actor: who.actor }); };
   const { data: cfg } = await db.from("zoho_config").select("*").eq("id", 1).maybeSingle();

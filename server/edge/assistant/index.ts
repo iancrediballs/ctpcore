@@ -30,6 +30,15 @@
 //     fallback model (ASSISTANT_FALLBACK_MODEL) answers. Both serve with zero data retention.
 //   * If the model fails after a tool already changed something (e.g. a quote was drafted),
 //     the reply still says what was done, so nothing happens silently.
+//
+// 15 Dec, later (Ian):
+//   * Sales reps see only their own customers (0104). The customer/order tools already run as
+//     the caller, so RLS narrows them; the RPCs carry rep_guard.
+//   * add_customer: preview (what Zoho and CTP already have), then, once the staff member says
+//     yes, create the Zoho contact through zoho-company with the caller's own token. A rep who
+//     adds a customer owns it.
+//   * A drafted or edited quote comes back with proposed prices (the customer's Zoho price book
+//     rate, else list): the app shows them with a "Send quote" button. Still a person's tap.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient, type SupabaseClient } from "jsr:@supabase/supabase-js@2";
 import { stripSecrets, searchTerm, rands, intIn, quoteItems, photoOk, parseArgs, listLines, numberPattern, baseNumber, looseJson, retryable, confidence, type ListLine } from "./lib.ts";
@@ -68,7 +77,9 @@ How you work:
 - When the message includes "[Read from the photos]" and "[Catalogue matches]", the photos were already read and matched for you: use those matches, do not call match_parts again for the same lines.
 - A photo of one part or label (no list): describe what you see and search for any number on it. Say what you are unsure of; do not guess.
 - Quoting from a list: put every HIGH confidence line on the quote with draft_quote. List the medium, low and unmatched lines under "Please check" with their candidates and ask which to add; add them later with add_quote_item.
-- To start a quote for a customer: find_customer, then draft_quote with part ids and quantities. A drafted quote has no prices yet: tell the staff member its number and that they price it and tap Send quote in Orders. You never send quotes or set prices.
+- To start a quote for a customer: find_customer, then draft_quote with part ids and quantities. The quote comes back with proposed prices (the customer's price book rate, else list) and a total: tell the staff member the quote number and the proposed total, and that they check the prices and tap Send quote (below your reply, or in Orders). You never send quotes or set prices yourself.
+- Sales reps only see their own customers. If find_customer finds nothing, the customer may be new or belong to another salesperson: offer to add them as a new customer.
+- To add a new customer: add_customer with confirm false first (it checks Zoho and CTP Core for matches). Show what it found. If it is new, ask "Shall I add <name> to Zoho?" and only after a clear yes call add_customer again with confirm true. If Zoho already has the contact, offer to link it (confirm true with link_zoho_contact_id). Never create a customer the staff member did not ask for.
 - To change an open quote: get_order, then add_quote_item, change_quote_qty or remove_quote_item. Only quotes (status "quote") can change.
 - "For line 3, use 3502015-D816" means: add that part (part_id from the matches or search_parts) to the quote you drafted in this chat with that line's quantity, or include it if no quote is drafted yet.
 - cancel_quote only when the staff member asks to cancel; say which quote was cancelled.
@@ -101,6 +112,10 @@ const TOOLS = [
     { customer_id: { type: "integer" },
       items: { type: "array", items: { type: "object", properties: { part_id: { type: "integer" }, qty: { type: "integer", minimum: 1, maximum: 999 } }, required: ["part_id", "qty"], additionalProperties: false } },
       note: { type: "string" } }, ["customer_id", "items"]),
+  fn("add_customer", "Add a new customer (company) to Zoho Books and CTP Core. confirm false: only checks Zoho and CTP Core for matches, changes nothing. confirm true: creates it (or links the given Zoho contact). Ask the staff member before confirm true.",
+    { name: { type: "string" }, email: { type: "string" }, phone: { type: "string" }, vat_no: { type: "string" },
+      address: { type: "string" }, city: { type: "string" }, zip: { type: "string" },
+      confirm: { type: "boolean" }, link_zoho_contact_id: { type: "string" } }, ["name", "confirm"]),
   fn("cancel_quote", "Cancel an open quote (status quote, nothing in Zoho yet) that the staff member asked to cancel. Only when they clearly ask.",
     { number: { type: "string" }, reason: { type: "string" } }, ["number", "reason"]),
   fn("add_quote_item", "Add a part to an open quote (or add more of one already on it).",
@@ -111,10 +126,12 @@ const TOOLS = [
     { line_id: { type: "integer" } }, ["line_id"]),
 ];
 
-type Ctx = { as: SupabaseClient; db: SupabaseClient; uid: string; threadId: string; parts: Map<number, { id: number; sku: string; name: string }>; actions: { tool: string; ok: boolean; summary: string; order_number?: string }[]; matches: MatchLine[] };
+type Proposal = { order_id: number; number: string; customer: string | null; lines: { line_id: number; sku: string; name: string; qty: number; unit_minor: number; from: "price book" | "list" | "set" | "none"; on_order: boolean }[]; total_minor: number; sendable: boolean; why_not?: string };
+type Action = { tool: string; ok: boolean; summary: string; order_number?: string; proposal?: Proposal; customer?: { id: number; name: string } };
+type Ctx = { as: SupabaseClient; db: SupabaseClient; uid: string; token: string; threadId: string; parts: Map<number, { id: number; sku: string; name: string }>; actions: Action[]; matches: MatchLine[] };
 type Candidate = { part_id: number; sku: string; name: string; score: number; confidence: string; why: string; in_stock?: unknown };
 type MatchLine = { ref: string; number: string; description: string; qty: unknown; candidates: Candidate[] };
-type ToolOut = { ok: boolean; summary: string; data: unknown; order_number?: string };
+type ToolOut = { ok: boolean; summary: string; data: unknown; order_number?: string; proposal?: Proposal; customer?: { id: number; name: string } };
 
 const PART_COLS = "id, sku, name, make, model, locator, side, catalogue_pn, inventory_pn, mpn, in_stock, list_price_minor, status";
 const ORDER_COLS = "id, number, status, created_at, po_number, customer:customer_id(id, name, code), zoho_salesorder_number, zoho_invoice_number, zoho_invoice_total_minor, zoho_invoice_balance_minor, lines:sales_line(id, qty, unit_price_minor, on_order, deleted_at, part:part_id(id, sku, name))";
@@ -191,6 +208,65 @@ async function matchLines(c: Ctx, lines: ListLine[]): Promise<MatchLine[]> {
   return out;
 }
 
+/** Proposed prices for an open quote, the way the Orders screen pre-fills them: a line already
+ *  priced keeps its price; else the customer's Zoho price book rate (not for accrual-rebate
+ *  customers); else the list price. On-order lines are priced by hand. Read only. */
+async function proposeFor(c: Ctx, orderId: number): Promise<Proposal | null> {
+  // as the caller: their RLS decides whether they may see this order at all
+  const { data: o } = await c.as.from("sales_order").select("id, number, status, customer_id, zoho_estimate_id, customer:customer_id(name, zoho_pricebook_id), lines:sales_line(id, qty, unit_price_minor, on_order, deleted_at, part_id)")
+    .eq("id", orderId).is("deleted_at", null).maybeSingle();
+  if (!o || o.status !== "quote") return null;
+  // deno-lint-ignore no-explicit-any
+  const cust = (Array.isArray(o.customer) ? o.customer[0] : o.customer) as any;
+  // deno-lint-ignore no-explicit-any
+  const lines = ((o.lines ?? []) as any[]).filter((l) => !l.deleted_at);
+  const ids = [...new Set(lines.map((l) => Number(l.part_id)))];
+  const { data: parts } = ids.length ? await c.db.from("part").select("id, sku, name, list_price_minor").in("id", ids) : { data: [] };
+  const byId = new Map((parts ?? []).map((p) => [Number(p.id), p]));
+  let book = new Map<number, number>();
+  const { data: mode } = await c.db.from("customer_rebate").select("mode").eq("customer_id", o.customer_id).maybeSingle();
+  if (cust?.zoho_pricebook_id && mode?.mode !== "accrual" && ids.length) {
+    const { data: rows } = await c.db.from("price_book_item").select("part_id, rate_minor").eq("pricebook_id", cust.zoho_pricebook_id).in("part_id", ids);
+    book = new Map((rows ?? []).map((r) => [Number(r.part_id), Number(r.rate_minor)]));
+  }
+  const out = lines.map((l) => {
+    const p = byId.get(Number(l.part_id));
+    const set = Number(l.unit_price_minor) > 0 ? Number(l.unit_price_minor) : 0;
+    const bk = book.get(Number(l.part_id)) ?? 0, list = Number(p?.list_price_minor ?? 0);
+    const [unit, from] = set ? [set, "set"] : l.on_order ? [0, "none"] : bk > 0 ? [bk, "price book"] : list > 0 ? [list, "list"] : [0, "none"];
+    return { line_id: Number(l.id), sku: String(p?.sku ?? ""), name: String(p?.name ?? ""), qty: Number(l.qty), unit_minor: unit as number,
+             from: from as Proposal["lines"][number]["from"], on_order: !!l.on_order };
+  });
+  const missing = out.filter((l) => l.unit_minor <= 0);
+  const { data: cfg } = await c.db.from("zoho_config").select("estimates_enabled").eq("id", 1).maybeSingle();
+  const why_not = !out.length ? "no lines" : missing.length ? `price ${missing.map((m) => m.sku).slice(0, 3).join(", ")} by hand in Orders`
+    : o.zoho_estimate_id || cfg?.estimates_enabled ? "send it from Orders (it becomes a Zoho estimate)" : undefined;
+  return { order_id: Number(o.id), number: String(o.number), customer: cust?.name ?? null, lines: out,
+           total_minor: out.reduce((t, l) => t + l.unit_minor * l.qty, 0), sendable: !why_not, ...(why_not ? { why_not } : {}) };
+}
+
+/** The proposal, shaped for the model (rand, not cents). */
+function proposalOut(p: Proposal | null) {
+  if (!p) return null;
+  return { quote: p.number, proposed_total: rands(p.total_minor), lines: p.lines.map((l) => ({ sku: l.sku, qty: l.qty, proposed_unit: l.unit_minor ? rands(l.unit_minor) : "price by hand", from: l.from })),
+           ...(p.why_not ? { note: p.why_not } : { next: "The staff member checks the prices and taps Send quote." }) };
+}
+
+/** zoho-company, called with the caller's own token so its staff check and rep rules apply. */
+async function zohoCompany(c: Ctx, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 30_000);
+  try {
+    const r = await fetch(`${SUPABASE_URL}/functions/v1/zoho-company`, {
+      method: "POST", signal: ctl.signal,
+      headers: { Authorization: `Bearer ${c.token}`, apikey: ANON_KEY, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const j = await r.json().catch(() => ({}));
+    return { status: r.status, ...(j as Record<string, unknown>) };
+  } finally { clearTimeout(timer); }
+}
+
 async function runTool(c: Ctx, name: string, a: Record<string, unknown>): Promise<ToolOut> {
   switch (name) {
     case "search_parts": {
@@ -260,7 +336,36 @@ async function runTool(c: Ctx, name: string, a: Record<string, unknown>): Promis
       const { data, error } = await c.as.rpc("request_parts_for", { p_customer_id: cust, items, note: note ? `${note} (drafted by CTP Assistant)` : "Drafted by CTP Assistant" });
       if (error) return { ok: false, summary: error.message, data: { error: error.message } };
       const number = String((data as Record<string, unknown>)?.number ?? "");
-      return { ok: true, summary: `quote ${number} drafted (${items.length} lines, not priced)`, data: { ...(data as object), next: "Staff price it and tap Send quote in Orders." }, order_number: number };
+      const oid = Number((data as Record<string, unknown>)?.order_id ?? (data as Record<string, unknown>)?.id ?? 0);
+      let proposal: Proposal | null = null;
+      try {
+        const id = oid || Number((await c.as.from("sales_order").select("id").eq("number", number).maybeSingle()).data?.id ?? 0);
+        if (id) proposal = await proposeFor(c, id);
+      } catch (e) { console.error("assistant proposal", (e as Error).message); }
+      return { ok: true, summary: `quote ${number} drafted (${items.length} lines${proposal ? `, proposed ${rands(proposal.total_minor)}` : ""})`,
+               data: { ...(data as object), prices: proposalOut(proposal) }, order_number: number, ...(proposal ? { proposal } : {}) };
+    }
+    case "add_customer": {
+      const nm = String(a.name ?? "").trim().slice(0, 120);
+      if (nm.length < 2) return { ok: false, summary: "no name", data: { error: "Give the company name." } };
+      const s = (k: string) => (a[k] == null ? undefined : String(a[k]).trim().slice(0, 200) || undefined);
+      const company = { name: nm, email: s("email"), phone: s("phone"), vat_no: s("vat_no"),
+                        billing: (s("address") || s("city") || s("zip")) ? { address: s("address"), city: s("city"), zip: s("zip"), country: "South Africa" } : undefined };
+      if (a.confirm !== true) {
+        const r = await zohoCompany(c, { action: "company_preview", company });
+        if (!r.ok) return { ok: false, summary: String(r.error ?? "preview failed"), data: { error: r.error ?? "Could not check Zoho." } };
+        return { ok: true, summary: `checked "${nm}": ${String(r.suggestion ?? "")}`,
+                 data: { suggestion: r.suggestion, zoho_matches: r.zoho_matches, ctp_matches: r.ctp_matches,
+                         next: "Tell the staff member what was found and ask before adding." } };
+      }
+      // create needs a fresh preview in the same call (zoho-company re-checks everything)
+      const link = s("link_zoho_contact_id");
+      const r = await zohoCompany(c, { action: "company_create", company, confirm: true, ...(link ? { link_zoho_contact_id: link } : {}) });
+      if (!r.ok) return { ok: false, summary: String(r.error ?? "create failed"), data: { error: r.error, zoho_matches: r.zoho_matches, ctp_matches: r.ctp_matches } };
+      const row = r.customer as { id: number; code: string; name: string } | null;
+      return { ok: true, summary: `customer ${row?.name ?? nm} ${String(r.how ?? "added")} in Zoho${row ? ` (CTP ${row.code})` : ""}`,
+               data: { customer: row, how: r.how, next: "They are now this staff member's customer. Offer to draft a quote." },
+               ...(row ? { customer: { id: row.id, name: row.name } } : {}) };
     }
     case "cancel_quote": {
       const num = String(a.number ?? "").trim().toUpperCase().slice(0, 40);
@@ -280,21 +385,29 @@ async function runTool(c: Ctx, name: string, a: Record<string, unknown>): Promis
       if (o == null || p == null || q == null) return { ok: false, summary: "bad arguments", data: { error: "Need order_id, part_id and qty 1-999." } };
       const { data, error } = await c.as.rpc("staff_quote_add_line", { p_order_id: o, p_part_id: p, p_qty: q });
       if (error) return { ok: false, summary: error.message, data: { error: error.message } };
-      return { ok: true, summary: `added part ${p} × ${q} to order ${o}`, data };
+      const proposal = await proposeFor(c, o).catch(() => null);
+      return { ok: true, summary: `added part ${p} × ${q} to order ${o}`, data: { ...(data as object), prices: proposalOut(proposal) },
+               ...(proposal ? { proposal, order_number: proposal.number } : {}) };
     }
     case "change_quote_qty": {
       const l = intIn(a.line_id, 1, Number.MAX_SAFE_INTEGER), q = intIn(a.qty, 1, 999);
       if (l == null || q == null) return { ok: false, summary: "bad arguments", data: { error: "Need line_id and qty 1-999." } };
       const { data, error } = await c.as.rpc("staff_quote_set_qty", { p_line_id: l, p_qty: q });
       if (error) return { ok: false, summary: error.message, data: { error: error.message } };
-      return { ok: true, summary: `line ${l} qty → ${q}`, data };
+      const oid = Number((data as Record<string, unknown>)?.order_id ?? 0);
+      const proposal = oid ? await proposeFor(c, oid).catch(() => null) : null;
+      return { ok: true, summary: `line ${l} qty → ${q}`, data: { ...(data as object), prices: proposalOut(proposal) },
+               ...(proposal ? { proposal, order_number: proposal.number } : {}) };
     }
     case "remove_quote_item": {
       const l = intIn(a.line_id, 1, Number.MAX_SAFE_INTEGER);
       if (l == null) return { ok: false, summary: "bad arguments", data: { error: "Need line_id from get_order." } };
       const { data, error } = await c.as.rpc("staff_quote_remove_line", { p_line_id: l });
       if (error) return { ok: false, summary: error.message, data: { error: error.message } };
-      return { ok: true, summary: `line ${l} removed`, data };
+      const oid = Number((data as Record<string, unknown>)?.order_id ?? 0);
+      const proposal = oid ? await proposeFor(c, oid).catch(() => null) : null;
+      return { ok: true, summary: `line ${l} removed`, data: { ...(data as object), prices: proposalOut(proposal) },
+               ...(proposal ? { proposal, order_number: proposal.number } : {}) };
     }
     default:
       return { ok: false, summary: `unknown tool ${name}`, data: { error: `No tool called ${name}.` } };
@@ -397,7 +510,7 @@ async function readPhotos(photos: string[], text: string): Promise<Reading | nul
 
 /** What a turn did, in words, for when the model cannot write the reply itself. */
 function actionsSummary(c: Ctx): string {
-  const done = c.actions.filter((a) => a.ok && ["draft_quote", "add_quote_item", "change_quote_qty", "remove_quote_item", "cancel_quote"].includes(a.tool));
+  const done = c.actions.filter((a) => a.ok && ["draft_quote", "add_quote_item", "change_quote_qty", "remove_quote_item", "cancel_quote", "add_customer"].includes(a.tool) && !a.summary.startsWith("checked "));
   const lines = c.matches.length ? [`I matched ${c.matches.length} lines: ${c.matches.filter((m) => m.candidates[0]?.confidence === "high").length} sure, the rest need checking (see the matches below).`] : [];
   for (const a of done) lines.push(`Done: ${a.summary}.`);
   return lines.join("\n");
@@ -450,7 +563,7 @@ Deno.serve(async (req: Request) => {
 
   // The caller's own client: every tool read and write runs under their RLS and RPC guards.
   const as = createClient(SUPABASE_URL, ANON_KEY, { global: { headers: { Authorization: `Bearer ${token}` } }, auth: { autoRefreshToken: false, persistSession: false } });
-  const c: Ctx = { as, db, uid, threadId, parts: new Map(), actions: [], matches: [] };
+  const c: Ctx = { as, db, uid, token, threadId, parts: new Map(), actions: [], matches: [] };
 
   // ── photos: read them first, match the lines server-side, hand the model text ──
   const notes: string[] = [];
@@ -507,7 +620,8 @@ Deno.serve(async (req: Request) => {
             res = { ok: false, summary: String((e as Error).message).slice(0, 200), data: { error: "That lookup failed on the server. Try once more, or tell the staff member it failed." } };
           }
         }
-        c.actions.push({ tool: name, ok: res.ok, summary: res.summary, ...(res.order_number ? { order_number: res.order_number } : {}) });
+        c.actions.push({ tool: name, ok: res.ok, summary: res.summary, ...(res.order_number ? { order_number: res.order_number } : {}),
+                         ...(res.proposal ? { proposal: res.proposal } : {}), ...(res.customer ? { customer: res.customer } : {}) });
         await db.from("assistant_action").insert({ thread_id: threadId, actor: uid, tool: name, args: stripSecrets(args), ok: res.ok, summary: res.summary.slice(0, 500) });
         messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(stripSecrets(res.data)).slice(0, 14000) });
       }

@@ -101,6 +101,9 @@ Deno.serve(async (req: Request) => {
     // 0096 (24 Nov): sales reps too, not only admins (Delen at the counter for Hermans)
     if (!["sales", "manager", "admin"].includes(String(me?.role ?? ""))) return json({ error: "Only CTP sales staff can accept a quote on the customer's behalf." }, 403);
     if (note.length < 3) return json({ error: "Say how the customer confirmed it, e.g. \"Confirmed by Denver via phone\"." }, 400);
+    // 0104: a sales rep accepts only for their own customers
+    const { error: gErr } = await db.rpc("rep_guard", { p_kind: "order", p_id: orderId, p_user: uid });
+    if (gErr?.code === "42501") return json({ error: gErr.message }, 403);
   }
 
   // ── 1. the order, and that it is theirs ──────────────────────────────────

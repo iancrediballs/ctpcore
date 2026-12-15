@@ -21,7 +21,7 @@ import { zohoStatusLabel } from "../data/zoho";
 import { useAuth, type Role } from "../auth/AuthProvider";
 import { ShareLink } from "./ShareLink";
 
-type Section = "company" | "email" | "staff" | "places" | "tiers" | "zoho";
+type Section = "company" | "email" | "staff" | "customers" | "places" | "tiers" | "zoho";
 
 type Company = {
   name: string; address: string | null; phone: string | null; email: string | null;
@@ -105,6 +105,7 @@ export default function SettingsView({ role, onClose }: { role: Role; onClose: (
           ["company", "Company"],
           ["email", "Order emails"],
           ...(isAdmin ? [["staff", "Staff & access"]] as [Section, string][] : []),
+          ["customers", "Customers & reps"],
           ["places", "Warehouses"],
           ["tiers", "Pricing tiers"],
           ["zoho", "Zoho"],
@@ -121,6 +122,7 @@ export default function SettingsView({ role, onClose }: { role: Role; onClose: (
         {section === "company" && <CompanyPanel flash={flash} fail={fail} />}
         {section === "email"   && <EmailPanel   flash={flash} fail={fail} />}
         {section === "staff"   && <StaffPanel   flash={flash} fail={fail} />}
+        {section === "customers" && <CustomerRepsPanel flash={flash} fail={fail} />}
         {section === "places"  && <PlacesPanel  flash={flash} fail={fail} />}
         {section === "tiers"   && <TiersPanel   flash={flash} fail={fail} />}
         {section === "zoho"    && <ZohoPanel    flash={flash} fail={fail} isAdmin={isAdmin} />}
@@ -449,6 +451,73 @@ function StaffPanel({ flash, fail }: PanelProps) {
 }
 
 /* ── Warehouses ──────────────────────────────────────────────────────────── */
+
+// ── Customers & reps (0104, 15 Dec 2026) ─────────────────────────────────────
+// Ian: "salesman only see their own customers". Each customer has one salesperson; a sales
+// login sees only theirs (database + phone sync). Unassigned: managers/admins only.
+type RepCustomer = { id: number; code: string; name: string; rep_user_id: string | null };
+type Rep = { id: string; display_name: string | null };
+
+function CustomerRepsPanel({ flash, fail }: PanelProps) {
+  const [rows, setRows] = useState<RepCustomer[] | null>(null);
+  const [reps, setReps] = useState<Rep[]>([]);
+  const [find, setFind] = useState("");
+  const [onlyOpen, setOnlyOpen] = useState(false);
+  const [busy, setBusy] = useState<number | null>(null);
+
+  const load = useCallback(async () => {
+    const [c, r] = await Promise.all([
+      supabase.from("customer").select("id, code, name, rep_user_id").is("deleted_at", null).order("name").limit(5000),
+      supabase.from("app_user").select("id, display_name").eq("role", "sales").order("display_name"),
+    ]);
+    if (c.error) { fail(new Error(/rep_user_id/.test(c.error.message) ? "Run 0104_customer_reps.sql first (Supabase SQL editor)." : c.error.message)); setRows([]); return; }
+    if (r.error) fail(r.error);
+    setRows((c.data ?? []) as RepCustomer[]);
+    setReps((r.data ?? []) as Rep[]);
+  }, [fail]);
+  useEffect(() => { void load(); }, [load]);
+
+  const assign = async (row: RepCustomer, rep: string) => {
+    setBusy(row.id);
+    const { error } = await supabase.rpc("set_customer_rep", { p_customer_id: row.id, p_rep: rep || null });
+    setBusy(null);
+    if (error) return fail(error);
+    setRows((rs) => (rs ?? []).map((x) => x.id === row.id ? { ...x, rep_user_id: rep || null } : x));
+    const who = reps.find((x) => x.id === rep)?.display_name ?? "a salesperson";
+    flash(rep ? `${row.name} → ${who}` : `${row.name} is unassigned (managers and admins only)`);
+  };
+
+  const f = find.trim().toLowerCase();
+  const shown = (rows ?? []).filter((r) => (!f || r.name.toLowerCase().includes(f) || r.code.toLowerCase().includes(f))
+    && (!onlyOpen || !r.rep_user_id));
+  const open = (rows ?? []).filter((r) => !r.rep_user_id).length;
+
+  return (
+    <>
+      <p className="st-lead">
+        Each customer belongs to one salesperson. A sales login sees only its own customers, with their
+        quotes, orders and the Assistant's answers. Unassigned customers are seen by managers and admins only.
+        A customer a salesperson adds (in the app or through the Assistant) is theirs automatically.
+      </p>
+      <div className="st-card">
+        <div className="st-sub">Customers ({rows?.length ?? "…"}) · {open} unassigned</div>
+        <Field label="Find" value={find} onChange={setFind} />
+        <Toggle label="Only unassigned" checked={onlyOpen} onChange={setOnlyOpen} />
+        {shown.slice(0, 500).map((r) => (
+          <div className="st-row2" key={r.id} style={{ alignItems: "center" }}>
+            <p className="st-note" style={{ flex: 1, margin: 0 }}><span className="st-code">{r.code}</span> {r.name}</p>
+            <select className="st-in" value={r.rep_user_id ?? ""} disabled={busy === r.id}
+              aria-label={`Salesperson for ${r.name}`} onChange={(e) => { void assign(r, e.target.value); }}>
+              <option value="">Unassigned</option>
+              {reps.map((x) => <option key={x.id} value={x.id}>{x.display_name ?? "Salesperson"}</option>)}
+            </select>
+          </div>
+        ))}
+        {reps.length === 0 && rows != null && <p className="st-note">No sales logins yet (Settings → Staff & access).</p>}
+      </div>
+    </>
+  );
+}
 
 function PlacesPanel({ flash, fail }: PanelProps) {
   const [rows, setRows] = useState<Location[] | null>(null);

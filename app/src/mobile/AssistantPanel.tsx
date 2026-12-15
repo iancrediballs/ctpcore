@@ -16,7 +16,9 @@ import { supabase } from "../sync/supabase";
 import { useBackClose } from "./backStack";
 
 type PartChip = { id: number; sku: string; name: string };
-type Action = { tool: string; ok: boolean; summary: string; order_number?: string };
+type ProposalLine = { line_id: number; sku: string; name: string; qty: number; unit_minor: number; from: string; on_order: boolean };
+type Proposal = { order_id: number; number: string; customer: string | null; lines: ProposalLine[]; total_minor: number; sendable: boolean; why_not?: string; sent?: boolean };
+type Action = { tool: string; ok: boolean; summary: string; order_number?: string; proposal?: Proposal; customer?: { id: number; name: string } };
 type Candidate = { part_id: number; sku: string; name: string; score: number; confidence: "high" | "medium" | "low"; why: string; in_stock?: boolean | null };
 type MatchLine = { ref: string; number: string; description: string; qty: number | null; candidates: Candidate[] };
 /** retry: what to send again when the turn failed before anything was done */
@@ -49,7 +51,33 @@ async function shrink(file: File): Promise<string> {
   }
 }
 
-const WRITES = new Set(["draft_quote", "add_quote_item", "change_quote_qty", "remove_quote_item", "cancel_quote"]);
+const WRITES = new Set(["draft_quote", "add_quote_item", "change_quote_qty", "remove_quote_item", "cancel_quote", "add_customer"]);
+const fmtR = (minor: number) => "R " + (minor / 100).toLocaleString("en-ZA", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+/** 15 Dec (Ian): a drafted quote shows its proposed prices (price book, else list) and a
+ *  Send quote button. The tap is the person's: price_quote runs as them, floor checks included. */
+function ProposalCard({ p, live, busy, onSend }: { p: Proposal; live: boolean; busy: boolean; onSend: (p: Proposal) => void }) {
+  return (
+    <div className="ai-prop">
+      <div className="ai-prop-h">{p.number}{p.customer ? ` · ${p.customer}` : ""}</div>
+      {p.lines.map((l) => (
+        <div key={l.line_id} className="ai-prop-l">
+          <span><span className="mb-mono">{l.sku}</span> × {l.qty}</span>
+          <span>{l.unit_minor > 0 ? <>{fmtR(l.unit_minor * l.qty)} <span className="ai-small">{l.from === "set" ? "" : l.from}</span></> : <span className="ai-small">price by hand</span>}</span>
+        </div>
+      ))}
+      <div className="ai-prop-t"><span>Proposed total</span><b>{fmtR(p.total_minor)}</b></div>
+      {p.sent ? <div className="ai-small">✓ Sent to the customer.</div>
+        : !live ? null
+        : p.sendable ? (
+          <button className="mb-btn p ai-qsend" disabled={busy}
+            onClick={() => { if (window.confirm(`Send quote ${p.number} to ${p.customer ?? "the customer"} at ${fmtR(p.total_minor)}?`)) onSend(p); }}>
+            Send quote · {fmtR(p.total_minor)}
+          </button>
+        ) : <div className="ai-small">To send it: {p.why_not}.</div>}
+    </div>
+  );
+}
 const STORE = "ctp.assistant.v1";   // the open chat survives a reload or an app switch (no photos kept)
 
 /** Bold (**x**) and bullet lines, the only Markdown the models really use. Text stays text. */
@@ -225,6 +253,23 @@ export function AssistantPanel({ open, onClose, onOpenPart, onOpenOrder, dropped
     try { localStorage.removeItem(STORE); } catch { /* ignore */ }
   }
   const sending = useRef(false);
+  /** Send quote at the proposed prices: the same price_quote the Orders screen calls. */
+  async function sendQuote(p: Proposal) {
+    if (busy || sending.current) return;
+    setBusy(true); sending.current = true;
+    try {
+      const lines = p.lines.map((l) => ({ line_id: l.line_id, unit_price_minor: l.unit_minor }));
+      const { error } = await supabase.rpc("price_quote", { order_id: p.order_id, lines, p_allow_below_floor: false });
+      if (error) throw new Error(error.message);
+      setMsgs((m) => m.map((x) => x.actions ? { ...x, actions: x.actions.map((a) => a.proposal?.order_id === p.order_id ? { ...a, proposal: { ...a.proposal, sent: true } } : a) } : x)
+        .concat({ who: "ai", text: `Quote ${p.number} sent to ${p.customer ?? "the customer"} at ${fmtR(p.total_minor)}. They can accept it in the app; it is in Orders under Quote sent.` }));
+    } catch (e) {
+      setMsgs((m) => [...m, { who: "err", text: `${p.number} was not sent: ${(e as Error).message}. Open it in Orders to adjust the prices.` }]);
+    } finally {
+      setBusy(false); sending.current = false;
+    }
+  }
+
   /** a tap on Use / Cancel quote: sends a short instruction as if typed */
   function quick(t: string) { if (!busy && !sending.current) void send({ text: t, photos: [] }, true); }
 
@@ -251,7 +296,7 @@ export function AssistantPanel({ open, onClose, onOpenPart, onOpenOrder, dropped
               <li>Photos of a printed parts list: every line is matched, with how sure it is</li>
               <li>“Add 4 more 1001-0123 to RQ-261211-512”</li>
             </ul>
-            <p className="ai-small">It drafts quotes without prices. You price them and tap Send quote in Orders. It never sees cost or PO prices.</p>
+            <p className="ai-small">It drafts quotes at the customer's price book rate, else list price, and can add a new customer to Zoho when you say yes. Nothing goes to a customer until you tap Send quote. It never sees cost or PO prices.</p>
           </div>
         )}
         {msgs.map((m, i) => (
@@ -272,6 +317,11 @@ export function AssistantPanel({ open, onClose, onOpenPart, onOpenOrder, dropped
             {m.actions?.filter((a) => WRITES.has(a.tool)).map((a, j) => (
               <div key={j} className={"ai-action" + (a.ok ? "" : " bad")}>
                 {a.ok ? "✓ " : "✕ "}{a.summary}
+                {a.ok && a.proposal && (() => {
+                  // one card per quote per message: the last proposal for that quote
+                  const later = (m.actions ?? []).filter((b) => WRITES.has(b.tool)).slice(j + 1).some((b) => b.proposal?.order_id === a.proposal!.order_id);
+                  return later ? null : <ProposalCard p={a.proposal} live={i === msgs.length - 1} busy={busy} onSend={(p) => { void sendQuote(p); }} />;
+                })()}
                 {a.ok && a.order_number && a.tool !== "cancel_quote" && (
                   <span className="ai-qacts">
                     <button className="mb-chip" onClick={() => onOpenOrder(a.order_number!)}>Open {a.order_number} in Orders</button>

@@ -46,7 +46,7 @@
 bucket_definitions:
 
   # ══ STAFF — catalogue + operations ══════════════════════════════════════
-  # Carries bins, stock movements, every customer record and every order.
+  # Carries bins, stock movements and the catalogue. Customers and orders: ctp_orders_* below.
   ctp_data:
     parameters: |
       SELECT FROM app_user
@@ -64,15 +64,38 @@ bucket_definitions:
       - SELECT * FROM stock_movement
       - SELECT * FROM stock_policy
       - SELECT * FROM price
-      - SELECT * FROM customer
-      - SELECT * FROM sales_order
-      - SELECT * FROM sales_line
       - SELECT * FROM company
       - SELECT * FROM diagram
       - SELECT * FROM part_diagram_callout
       - SELECT * FROM part_image
       - SELECT * FROM part_model
       - SELECT * FROM hotspot
+
+  # ══ STAFF — customers, orders, lines (0104, 15 Dec 2026) ═══════════════
+  # Ian: "salesman only see their own customers and not other salesmans customers, this is
+  # essential." Managers, admins and the warehouse (it picks every order) hold them all; a sales
+  # login holds only the customers whose rep it is (customer.rep_user_id), one bucket per customer.
+  # Unassigned customers are managers/admins/warehouse only. 0104's trigger clears rep_user_id when
+  # a rep's role changes, so a former rep's phone drops those buckets.
+  ctp_orders_all:
+    parameters: |
+      SELECT FROM app_user
+       WHERE id = request.user_id()
+         AND (role = 'warehouse' OR role = 'manager' OR role = 'admin')
+    data:
+      - SELECT * FROM customer
+      - SELECT * FROM sales_order
+      - SELECT * FROM sales_line
+
+  ctp_orders_rep:
+    parameters: |
+      SELECT id AS customer_id FROM customer
+       WHERE rep_user_id = request.user_id()
+         AND deleted_at IS NULL
+    data:
+      - SELECT * FROM customer WHERE id = bucket.customer_id
+      - SELECT * FROM sales_order WHERE customer_id = bucket.customer_id
+      - SELECT * FROM sales_line WHERE customer_id = bucket.customer_id
 
   # ══ STAFF — the commercially sensitive three ════════════════════════════
   # part_cost  — what we paid. Never leaves the business.

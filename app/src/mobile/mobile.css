@@ -929,3 +929,9 @@ textarea.st-in{resize:vertical;line-height:1.45;font-size:15px}
 .ai-danger{color:var(--red);border-color:var(--red)}
 .ai-li{display:flex;gap:6px}
 .ai-bul{flex:0 0 auto}
+/* assistant proposed prices + Send quote (15 Dec, Ian) */
+.ai-prop{color:var(--txt);margin-top:8px;padding:10px 12px;border:1px solid var(--line);border-left:4px solid var(--amber);border-radius:10px;background:var(--bg);display:flex;flex-direction:column;gap:4px}
+.ai-prop-h{font-weight:800}
+.ai-prop-l{display:flex;justify-content:space-between;gap:8px;font-size:14px}
+.ai-prop-t{display:flex;justify-content:space-between;gap:8px;border-top:1px solid var(--line);padding-top:6px;margin-top:2px}
+.ai-qsend{min-height:46px;height:auto;padding:10px 14px;margin-top:6px;font-size:16px}
