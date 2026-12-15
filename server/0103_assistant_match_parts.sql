@@ -17,8 +17,10 @@
 --  ≤ 65  description words match the part name (each word weighted by its length)
 --  +≤10  number and description both point at the same part (more for a closer name)
 --
--- Runs AS THE CALLER (security invoker): RLS on part / part_xref decides what is seen.
--- Staff only (sales, manager, admin). Returns no cost or PO prices.
+-- SECURITY DEFINER, staff only (sales, manager, admin; checked first). It has to be: since
+-- 0073 `authenticated` may not read part.inventory_pn / locator / list_price_minor directly
+-- (first live run, 15 Dec: "permission denied for table part"). Staff see those through
+-- PowerSync anyway. It returns no prices and no cost, only ids, SKUs, names and in-stock.
 --
 -- REVERSE: drop function public.assistant_match_parts(jsonb, int);
 --          drop function public.ctp_fold_pn(text);
@@ -40,7 +42,7 @@ $$;
 grant execute on function public.ctp_fold_pn(text) to authenticated;
 
 create or replace function public.assistant_match_parts(p_lines jsonb, p_per_line int default 5)
-returns jsonb language plpgsql stable security invoker set search_path = public, pg_temp as $$
+returns jsonb language plpgsql stable security definer set search_path = public, pg_temp as $$
 declare
   v_out jsonb;
 begin

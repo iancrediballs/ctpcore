@@ -132,14 +132,19 @@ function orderOut(o: Record<string, unknown>) {
 }
 
 /** One catalogue query over the part's own numbers and name plus cross-references. */
+// Part reads use the service-role client: since 0073 `authenticated` may not select
+// part.locator / inventory_pn / list_price_minor directly (every search failed with "permission
+// denied for table part" on 15 Dec). The caller is already checked to be staff, staff see these
+// columns in the app, and PART_COLS still holds no cost. Writes stay on the caller's client.
 async function searchOnce(c: Ctx, pat: string, limit: number): Promise<Record<string, unknown>[]> {
   const [direct, xref] = await Promise.all([
-    c.as.from("part").select(PART_COLS).is("deleted_at", null)
+    c.db.from("part").select(PART_COLS).is("deleted_at", null)
       .or(["sku", "name", "locator", "catalogue_pn", "inventory_pn", "mpn"].map((k) => `${k}.ilike.${pat}`).join(","))
       .order("in_stock", { ascending: false }).limit(limit),
-    c.as.from("part_xref").select(`xref_number, xref_brand, part:part_id(${PART_COLS}, deleted_at)`).is("deleted_at", null).ilike("xref_number", pat).limit(limit),
+    c.db.from("part_xref").select(`xref_number, xref_brand, part:part_id(${PART_COLS}, deleted_at)`).is("deleted_at", null).ilike("xref_number", pat).limit(limit),
   ]);
   if (direct.error) throw new Error(direct.error.message);
+  if (xref.error) throw new Error(xref.error.message);
   const seen = new Map<number, Record<string, unknown>>();
   for (const p of direct.data ?? []) seen.set(Number(p.id), partOut(p));
   for (const x of xref.data ?? []) {
@@ -210,10 +215,10 @@ async function runTool(c: Ctx, name: string, a: Record<string, unknown>): Promis
     case "get_part": {
       const id = intIn(a.part_id, 1, Number.MAX_SAFE_INTEGER);
       if (id == null) return { ok: false, summary: "bad part id", data: { error: "part_id must be a number from search_parts." } };
-      const { data: p, error } = await c.as.from("part").select(PART_COLS).eq("id", id).is("deleted_at", null).maybeSingle();
+      const { data: p, error } = await c.db.from("part").select(PART_COLS).eq("id", id).is("deleted_at", null).maybeSingle();
       if (error) throw new Error(error.message);
       if (!p) return { ok: false, summary: "no such part", data: { error: "No such part." } };
-      const { data: xr } = await c.as.from("part_xref").select("xref_number, xref_brand, xref_type").eq("part_id", id).is("deleted_at", null).limit(30);
+      const { data: xr } = await c.db.from("part_xref").select("xref_number, xref_brand, xref_type").eq("part_id", id).is("deleted_at", null).limit(30);
       notePart(c, p as { id: number; sku: string; name: string });
       return { ok: true, summary: p.sku, data: { ...partOut(p), cross_references: xr ?? [] } };
     }
