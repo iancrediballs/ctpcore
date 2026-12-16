@@ -41,7 +41,7 @@
 //     rate, else list): the app shows them with a "Send quote" button. Still a person's tap.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient, type SupabaseClient } from "jsr:@supabase/supabase-js@2";
-import { stripSecrets, searchTerm, rands, intIn, quoteItems, photoOk, parseArgs, listLines, numberPattern, baseNumber, looseJson, retryable, confidence, type ListLine } from "./lib.ts";
+import { stripSecrets, searchTerm, rands, intIn, quoteItems, photoOk, parseArgs, listLines, numberPattern, baseNumber, looseJson, retryable, confidence, type ListLine, partWords } from "./lib.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -70,7 +70,7 @@ const SYSTEM = `You are the CTP Assistant for China Truck Parts (CTP), a truck p
 You are talking to a CTP staff member inside CTP Core. Today's parts are FAW JH6; FAW JH7 and Sinotruk C7 come later.
 
 How you work:
-- Find parts with search_parts before naming any part number. Never invent a SKU, part number or stock level.
+- Find parts with search_parts before naming any part number. For a described part, search with just the part words ("mudguard", "front bumper"), not the truck model: every part today is FAW JH6. If one search finds nothing, try a shorter or different word before saying you have none. Never invent a SKU, part number or stock level.
 - Part numbers come written many ways (3502015-D816, 3502015 D816, FAW3502015D816). search_parts and match_parts ignore dashes and spaces; pass the number as written.
 - For a LIST of parts (typed, pasted, or read from photos): call match_parts ONCE with every line. Each line comes back with ranked candidates: score 0-100, confidence high / medium / low and the reason.
   The app shows every matched line as its own card under your reply (best match, a Check flag, the other options and a Use button), so do NOT list the lines or candidates again in your text. Never pretend a match.
@@ -131,7 +131,7 @@ const TOOLS = [
 
 type Proposal = { order_id: number; number: string; customer: string | null; lines: { line_id: number; sku: string; name: string; qty: number; unit_minor: number; from: "price book" | "list" | "set" | "none"; on_order: boolean }[]; total_minor: number; sendable: boolean; why_not?: string };
 type Action = { tool: string; ok: boolean; summary: string; order_number?: string; proposal?: Proposal; customer?: { id: number; name: string } };
-type Ctx = { as: SupabaseClient; db: SupabaseClient; uid: string; token: string; threadId: string; parts: Map<number, { id: number; sku: string; name: string }>; actions: Action[]; matches: MatchLine[] };
+type Ctx = { as: SupabaseClient; db: SupabaseClient; uid: string; token: string; threadId: string; parts: Map<number, { id: number; sku: string; name: string }>; actions: Action[]; matches: MatchLine[]; customerMisses: string[] };
 type Candidate = { part_id: number; sku: string; name: string; score: number; confidence: string; why: string; in_stock?: unknown };
 type MatchLine = { ref: string; number: string; description: string; qty: unknown; candidates: Candidate[] };
 type ToolOut = { ok: boolean; summary: string; data: unknown; order_number?: string; proposal?: Proposal; customer?: { id: number; name: string } };
@@ -176,6 +176,29 @@ async function searchOnce(c: Ctx, pat: string, limit: number): Promise<Record<st
     if (p && !p.deleted_at && !seen.has(Number(p.id))) seen.set(Number(p.id), { ...partOut(p), matched_xref: `${x.xref_brand ?? ""} ${x.xref_number}`.trim() });
   }
   return [...seen.values()].slice(0, limit);
+}
+
+/** Parts whose name (or a learned alias) has every word; else the parts with the most of the words. */
+async function wordSearch(c: Ctx, words: string[], limit: number): Promise<Record<string, unknown>[]> {
+  let all = c.db.from("part").select(PART_COLS).is("deleted_at", null);
+  for (const w of words) all = all.ilike("name", `*${w}*`);
+  const r = await all.order("in_stock", { ascending: false }).order("name").limit(limit);
+  if (r.error) throw new Error(r.error.message);
+  if (r.data?.length) return r.data.map(partOut);
+  // learned aliases (what staff called a part before)
+  let al = c.db.from("part_alias").select(`part:part_id(${PART_COLS}, deleted_at)`).is("deleted_at", null).gt("polarity", 0);
+  for (const w of words) al = al.ilike("phrase_norm", `*${w}*`);
+  const ra = await al.limit(limit);
+  const fromAlias = (ra.data ?? []).map((x) => (Array.isArray(x.part) ? x.part[0] : x.part) as Record<string, unknown> | null)
+    .filter((p): p is Record<string, unknown> => !!p && !p.deleted_at);
+  if (fromAlias.length) return fromAlias.map(partOut);
+  if (words.length < 2) return [];
+  const any = await c.db.from("part").select(PART_COLS).is("deleted_at", null)
+    .or(words.map((w) => `name.ilike.*${w}*`).join(",")).limit(200);
+  if (any.error) throw new Error(any.error.message);
+  const n = (p: Record<string, unknown>) => words.filter((w) => String(p.name ?? "").toLowerCase().includes(w)).length;
+  return (any.data ?? []).sort((a, b) => n(b) - n(a) || Number(!!b.in_stock) - Number(!!a.in_stock))
+    .slice(0, limit).map(partOut);
 }
 
 /** Ranked candidates for each line: the 0103 SQL matcher, or — if that is not installed yet —
@@ -294,6 +317,15 @@ async function runTool(c: Ctx, name: string, a: Record<string, unknown>): Promis
         hits = await searchOnce(c, `*${base}*`, limit);
         if (hits.length) note = `No exact match for "${q}". These share its base number ${base}: check the suffix before using one.`;
       }
+      if (!hits.length) {
+        // Free text ("FAW JH6 mudguards", "front bumper parts"): every part word in the name, singular,
+        // ignoring truck and question words; else the parts that have the most of those words.
+        const words = partWords(q);
+        if (words.length) {
+          hits = await wordSearch(c, words, limit);
+          if (hits.length) note = `Matched on the words: ${words.join(", ")}. All parts are FAW JH6 today.`;
+        }
+      }
       for (const h of hits) notePart(c, h as { id: number; sku: string; name: string });
       return { ok: true, summary: `${hits.length} parts for "${q}"`,
         data: hits.length ? (note ? { note, parts: hits } : hits) : { none: `No part matches "${q}". Try match_parts with a description, or ask for the truck model.` } };
@@ -326,7 +358,7 @@ async function runTool(c: Ctx, name: string, a: Record<string, unknown>): Promis
       if (!data?.length) {
         // Looser: "Wes Africa Carriers (Pty) Ltd" or "TESTACC Test Account (Ian)" -> every real word in the name,
         // in any order, ignoring company suffixes; or any single word that is the customer's code.
-        const stop = new Set(["pty", "ltd", "cc", "inc", "the", "and", "co", "limited", "company", "trading", "t/a"]);
+        const stop = new Set(["pty", "ltd", "cc", "inc", "the", "and", "co", "limited", "company", "trading", "t/a", "customer", "client", "account", "for", "to"]);
         const words = q.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 2 && !stop.has(w));
         if (words.length) {
           let loose = c.as.from("customer").select("id, code, name, contact, phone, email").is("deleted_at", null);
@@ -348,7 +380,8 @@ async function runTool(c: Ctx, name: string, a: Record<string, unknown>): Promis
           }
         }
       }
-      return { ok: true, summary: `${data?.length ?? 0} customers for "${q}"`, data: data?.length ? data : { none: `No customer matches "${q}".` } };
+      if (!data?.length) c.customerMisses.push(q);
+      return { ok: true, summary: `${data?.length ?? 0} customers for "${q}"`, data: data?.length ? data : { none: `No customer matches "${q}". Ask the staff member which customer they mean; do not use another customer.` } };
     }
     case "customer_orders": {
       const id = intIn(a.customer_id, 1, Number.MAX_SAFE_INTEGER);
@@ -371,6 +404,15 @@ async function runTool(c: Ctx, name: string, a: Record<string, unknown>): Promis
       const cust = intIn(a.customer_id, 1, Number.MAX_SAFE_INTEGER);
       const items = quoteItems(a.items);
       if (cust == null || !items) return { ok: false, summary: "bad quote request", data: { error: "Need customer_id and 1 to 50 items of {part_id, qty}." } };
+      // The staff member named a customer that was not found: never quietly quote someone else
+      // (16 Dec: "test customer" not found, the model used the customer printed on the photo).
+      if (c.customerMisses.length) {
+        const { data: cu } = await c.as.from("customer").select("name, code").eq("id", cust).maybeSingle();
+        const have = `${cu?.name ?? ""} ${cu?.code ?? ""}`.toLowerCase();
+        const shares = c.customerMisses.some((m) => m.toLowerCase().split(/[^a-z0-9]+/).some((w) => w.length >= 3 && !["customer", "client", "account", "pty", "ltd"].includes(w) && have.includes(w)));
+        if (!shares) return { ok: false, summary: "customer not confirmed",
+          data: { error: `The staff member asked for "${c.customerMisses.join('", "')}", which was not found. Do not quote ${cu?.name ?? "another customer"}. Ask which customer they mean (offer close names), or offer to add a new customer.` } };
+      }
       const note = a.note == null ? null : String(a.note).slice(0, 1000);
       const { data, error } = await c.as.rpc("request_parts_for", { p_customer_id: cust, items, note: note ? `${note} (drafted by CTP Assistant)` : "Drafted by CTP Assistant" });
       if (error) return { ok: false, summary: error.message, data: { error: error.message } };
@@ -609,7 +651,7 @@ Deno.serve(async (req: Request) => {
 
   // The caller's own client: every tool read and write runs under their RLS and RPC guards.
   const as = createClient(SUPABASE_URL, ANON_KEY, { global: { headers: { Authorization: `Bearer ${token}` } }, auth: { autoRefreshToken: false, persistSession: false } });
-  const c: Ctx = { as, db, uid, token, threadId, parts: new Map(), actions: [], matches: [] };
+  const c: Ctx = { as, db, uid, token, threadId, parts: new Map(), actions: [], matches: [], customerMisses: [] };
 
   // ── photos: read them first, match the lines server-side, hand the model text ──
   const notes: string[] = [];

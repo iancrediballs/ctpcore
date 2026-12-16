@@ -130,3 +130,24 @@ export function retryable(status: number): boolean {
 export function confidence(score: number): "high" | "medium" | "low" {
   return score >= 85 ? "high" : score >= 60 ? "medium" : "low";
 }
+
+/** Words that say which truck or how the question is asked, not which part: "do you have FAW JH6 mudguards?" */
+const PART_STOP = new Set(["faw", "jh6", "jh7", "jh5", "j6", "j7", "sinotruk", "howo", "c7", "c7h", "truck", "trucks", "lorry",
+  "the", "a", "an", "for", "of", "on", "to", "and", "or", "with", "do", "does", "you", "we", "have", "has", "got", "any", "some",
+  "part", "parts", "please", "show", "me", "i", "need", "want", "looking", "find", "is", "are", "there", "in", "stock", "price", "prices",
+  "what", "which", "can", "get", "how", "much", "many"]);
+
+/** One word to its singular stem: mudguards → mudguard, bushes → bush, batteries → battery, axles → axle. */
+export function stem(w: string): string {
+  if (w.length > 4 && w.endsWith("ies")) return w.slice(0, -3) + "y";
+  if (w.length > 4 && /(s|x|z|ch|sh)es$/.test(w)) return w.slice(0, -2);
+  if (w.length > 3 && w.endsWith("s") && !w.endsWith("ss")) return w.slice(0, -1);
+  return w;
+}
+
+/** The words of a free-text part question that name the part, singular, 3+ letters (at most 5). */
+export function partWords(raw: unknown): string[] {
+  const words = String(raw ?? "").toLowerCase().split(/[^a-z0-9/]+/)
+    .filter((w) => w && !PART_STOP.has(w)).map(stem).filter((w) => w.length >= 3 && !PART_STOP.has(w));
+  return [...new Set(words)].slice(0, 5);
+}
