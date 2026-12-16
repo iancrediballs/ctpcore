@@ -306,9 +306,34 @@ async function runTool(c: Ctx, name: string, a: Record<string, unknown>): Promis
       const q = searchTerm(a.query);
       if (q.length < 2) return { ok: false, summary: "search term too short", data: { error: "Give at least 2 characters." } };
       const pat = `*${q}*`;
-      const { data, error } = await c.as.from("customer").select("id, code, name, contact, phone, email")
+      let { data, error } = await c.as.from("customer").select("id, code, name, contact, phone, email")
         .is("deleted_at", null).or(["name", "code", "contact", "phone", "email"].map((k) => `${k}.ilike.${pat}`).join(",")).limit(10);
       if (error) throw new Error(error.message);
+      if (!data?.length) {
+        // Looser: "Wes Africa Carriers (Pty) Ltd" or "TESTACC Test Account (Ian)" -> every real word in the name,
+        // in any order, ignoring company suffixes; or any single word that is the customer's code.
+        const stop = new Set(["pty", "ltd", "cc", "inc", "the", "and", "co", "limited", "company", "trading", "t/a"]);
+        const words = q.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 2 && !stop.has(w));
+        if (words.length) {
+          let loose = c.as.from("customer").select("id, code, name, contact, phone, email").is("deleted_at", null);
+          const byCode = await c.as.from("customer").select("id, code, name, contact, phone, email").is("deleted_at", null)
+            .in("code", words.map((w) => w.toUpperCase())).limit(5);
+          for (const w of words.filter((w) => w.length >= 3).slice(0, 4)) loose = loose.ilike("name", `*${w}*`);
+          const r = words.some((w) => w.length >= 3) ? await loose.limit(10) : { data: [], error: null };
+          if (r.error) throw new Error(r.error.message);
+          const seen = new Set<number>();
+          data = [...(byCode.data ?? []), ...(r.data ?? [])].filter((x) => !seen.has(x.id) && seen.add(x.id));
+          // still nothing with every word: the longest word alone
+          if (!data.length) {
+            const longest = [...words].sort((a, b) => b.length - a.length)[0];
+            if (longest.length >= 4) {
+              const r2 = await c.as.from("customer").select("id, code, name, contact, phone, email").is("deleted_at", null)
+                .ilike("name", `*${longest}*`).limit(10);
+              data = r2.data ?? [];
+            }
+          }
+        }
+      }
       return { ok: true, summary: `${data?.length ?? 0} customers for "${q}"`, data: data?.length ? data : { none: `No customer matches "${q}".` } };
     }
     case "customer_orders": {
@@ -545,7 +570,14 @@ Deno.serve(async (req: Request) => {
   if (photos.length !== rawPhotos.length) return json({ error: "A photo was too large or not an image. Try again with a smaller photo." }, 400);
   if (!text && photos.length === 0) return json({ error: "Type a message or add a photo." }, 400);
 
-  const { data: used } = await db.rpc("assistant_messages_today", { p_uid: uid });
+  // Counted here with the service role (0102 revoked the helper function from every role, service_role included,
+  // so the rpc always failed and the limit never applied).
+  const { data: mine } = await db.from("assistant_thread").select("id").eq("owner", uid)
+    .gt("updated_at", new Date(Date.now() - 86_400_000).toISOString());
+  const { count: used } = (mine ?? []).length
+    ? await db.from("assistant_message").select("id", { count: "exact", head: true }).eq("role", "user")
+        .in("thread_id", (mine ?? []).map((t) => t.id)).gt("created_at", new Date(Date.now() - 86_400_000).toISOString())
+    : { count: 0 };
   if (Number(used ?? 0) >= DAILY_LIMIT) return json({ error: `Daily limit of ${DAILY_LIMIT} messages reached. It resets over the next 24 hours.` }, 429);
 
   // ── the thread: theirs, or a new one ──
@@ -645,8 +677,10 @@ Deno.serve(async (req: Request) => {
     { thread_id: threadId, role: "user", photos: photos.length,
       // keep what was read from the photos, so "add line 7 too" works in the next message
       content: (typeof userContent === "string" ? userContent : text || "[photo]").slice(0, 16000) },
-    { thread_id: threadId, role: "assistant", content: reply.slice(0, 8000) },
-  ]);
+    // every row names every column: PostgREST sends a missing key in a bulk insert as NULL, and
+    // photos is NOT NULL, so leaving it off here made every save fail and the Assistant forgot each turn
+    { thread_id: threadId, role: "assistant", photos: 0, content: reply.slice(0, 8000) },
+  ]).then(({ error }) => { if (error) return logError(db, threadId!, uid, "save_turn", error); });
   await db.from("assistant_thread").update({ updated_at: new Date().toISOString() }).eq("id", threadId);
   return json({ thread_id: threadId, reply, parts: [...c.parts.values()].slice(0, 20), actions: c.actions,
     matches: c.matches.slice(0, 60), degraded, notes });
