@@ -107,12 +107,12 @@ type Toast = { text: string; err?: boolean; undo?: () => void };
 
 type MyLine = {
   id: number; part_id: number; qty: number; unit_price_minor: number | null;
-  sku: string; name: string; catalogue_pn: string | null;
+  sku: string; name: string; catalogue_pn: string | null; image?: string | null;
   on_order?: boolean; po_eta?: string | null;   // 0099: on order from the supplier, expected po_eta
 };
 type StaffLine = {
   id: number; part_id: number; qty: number; unit_price_minor: number;
-  sku: string; name: string; catalogue_pn: string | null;
+  sku: string; name: string; catalogue_pn: string | null; image?: string | null;
   net_minor?: number | null;   // FLOW-3: the line after Zoho's discount (read back), when it has one
   // 0099: an on-order line (supplier PO + ETA, priced by hand); available = Zoho's available-for-sale
   on_order?: boolean; po_number?: string | null; po_eta?: string | null; available?: number | null;
@@ -2523,6 +2523,15 @@ const parseRand = (s: string): number => {
   const STAGE_LEGEND: [string, string][] = [["st-pricing", "Needs pricing"], ["st-quote", "Quote sent"], ["st-accepted", "Awaiting invoice / payment"],
     ["st-invoiced", "Ready to fulfil"], ["st-out", "Goods out — close"], ["st-muted", "Completed / cancelled"]];
 
+  /** 16 Dec (Ian: "add part images to orders"): the part's photo on every order line, staff and
+   *  customer. Tapping it opens the part, as a card on Find does. No photo yet: a quiet placeholder,
+   *  so the lines stay in one column. */
+  const lineThumb = (l: { part_id: number; name: string; image?: string | null }) => (
+    <button type="button" className="mb-lthumb" aria-label={`Open ${l.name}`} onClick={() => { void openPart(l.part_id); }}>
+      {l.image ? <PhotoImg path={l.image} alt="" /> : <span className="ph" aria-hidden="true"><IcPin /></span>}
+    </button>
+  );
+
   /** Lane headers say what is actually true of the orders in them (Ian, 23 Oct). */
   const laneHint = (key: string, rows: StaffOrder[], fallback: string): string => {
     if (key === "to_price") return rows.some((o) => estimatesOn && o.unpriced === 0) ? "price it, then Send quote (creates the Zoho estimate)" : fallback;
@@ -2695,6 +2704,7 @@ const parseRand = (s: string): number => {
                         )}
                         {o.lines.map((l) => (
                           <div className="mb-row" key={l.id}>
+                            {lineThumb(l)}
                             <span style={{ flex: 1, minWidth: 0 }}>
                               <div className="mb-cname">{l.qty} × {l.name}</div>
                               <div className="mb-csku mb-mono">{l.sku}</div>
@@ -3110,6 +3120,7 @@ const parseRand = (s: string): number => {
                         )}
                         {o.lines.map((l) => (
                           <div className="mb-row" key={l.id}>
+                            {lineThumb(l)}
                             <span style={{ flex: 1, minWidth: 0 }}>
                               <div className="mb-cname">{l.qty} × {l.name}</div>
                               <div className="mb-csku mb-mono">{l.sku}</div>
@@ -3267,6 +3278,7 @@ const parseRand = (s: string): number => {
                   </div>
                   {lines.map((l) => (
                     <div className="mb-row" key={l.id}>
+                      {lineThumb(l)}
                       <span style={{ flex: 1, minWidth: 0 }}>
                         <div className="mb-cname">{l.qty} × {l.name}</div>
                         <div className="mb-csku mb-mono">{l.sku}</div>

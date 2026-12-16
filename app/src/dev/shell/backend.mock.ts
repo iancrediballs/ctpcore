@@ -8,7 +8,8 @@ const parts = [
 ];
 const L = (id: number, part_id: number, qty: number, price: number) => {
   const p = parts.find((x) => x.id === part_id)!;
-  return { id, part_id, qty, unit_price_minor: price, sku: p.sku, name: p.name, catalogue_pn: null };
+  return { id, part_id, qty, unit_price_minor: price, sku: p.sku, name: p.name, catalogue_pn: null,
+    image: part_id === 10 ? "assets/photos/master/3732015-1063-C00.png" : null };   // 16 Dec: a real catalogue photo path on one part, none on the others
 };
 const iso = (daysAgo: number) => new Date(Date.now() - daysAgo * 86400000).toISOString().replace("T", " ").replace("Z", "+00");
 const base = { customer_contact: null, customer_phone: null, customer_email: null, location_code: "MAIN", notes: null,
