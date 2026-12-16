@@ -43,6 +43,7 @@ import {
 } from "./orderFilter";
 import "./mobile.css";
 import { useBackClose, replaceUrl } from "./backStack";
+import { AssistantPanel, imageFiles } from "./AssistantPanel";
 
 // ─── shapes (mirror backend.web.ts returns) ──────────────────────────────────
 
@@ -712,6 +713,33 @@ export default function MobileShell() {
   // price below the floor on purpose (the database records it), without seeing the figure.
   const seesCost = false;
   const mayOverrideFloor = role === "sales" || role === "manager" || role === "admin";
+  // 14 Dec 2026 (Ian): the CTP Assistant. Staff first; customers, the site and WhatsApp later.
+  const mayUseAssistant = role === "sales" || role === "manager" || role === "admin";
+  const [aiOpen, setAiOpen] = useState(false);
+  // Ian, 15 Dec: drag photos onto any page (or the Assistant bar) to ask the Assistant.
+  const [aiDropped, setAiDropped] = useState<File[] | null>(null);
+  // Ian, 15 Dec: leaving the Assistant for an order must come back to it with Back.
+  const [aiReturn, setAiReturn] = useState(false);
+  const [aiOrderNo, setAiOrderNo] = useState<string | null>(null);
+  useEffect(() => { if (aiOpen) setAiReturn(false); }, [aiOpen]);
+  useEffect(() => { if (tab !== "cart") setAiReturn(false); }, [tab]);   // moved on: drop the way back
+  const [pageDrag, setPageDrag] = useState(false);
+  useEffect(() => {
+    if (!mayUseAssistant) return;
+    const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
+    const over = (e: DragEvent) => { if (hasFiles(e)) { e.preventDefault(); setPageDrag(true); } };
+    const leave = (e: DragEvent) => { if (!e.relatedTarget) setPageDrag(false); };
+    const drop = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault(); setPageDrag(false);
+      const files = imageFiles(e.dataTransfer?.files);
+      if (files.length) { setAiDropped(files); setAiOpen(true); }
+    };
+    window.addEventListener("dragover", over);
+    window.addEventListener("dragleave", leave);
+    window.addEventListener("drop", drop);
+    return () => { window.removeEventListener("dragover", over); window.removeEventListener("dragleave", leave); window.removeEventListener("drop", drop); };
+  }, [mayUseAssistant]);
 
   // ── 0076: price books (Zoho's rebate rates) on the device ──
   // Staff hold every book (ctp_staff); a customer holds only their own (ctp_client_book). Until
@@ -1827,6 +1855,34 @@ const parseRand = (s: string): number => {
     openSection(code);
   };
 
+  // Ian, 15 Dec: the Assistant bar sits at the top of every page (Home, Find, Orders,
+  // Shelf, This device), right under the brand row, for sales, managers and admins.
+  // Registered after the tab's own Back layer, so Back from Orders returns to the chat first.
+  useBackClose(aiReturn, () => { setAiReturn(false); setAiOpen(true); });
+  const openOrderFromAi = (number: string) => {
+    setAiOpen(false); setSheetOpen(false); setTab("cart"); setAiOrderNo(number); setAiReturn(true); loadOrders();
+  };
+  // A just-drafted quote reaches this phone a few seconds later: look again a few times.
+  useEffect(() => {
+    if (!aiOrderNo) return;
+    const o = orders?.find((x) => x.number === aiOrderNo);
+    if (o) {
+      setOpenOrder(o.id); setAiOrderNo(null);
+      window.setTimeout(() => document.querySelector(`[data-ord="${o.id}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" }), 120);
+      return;
+    }
+    let tries = 0;
+    const id = window.setInterval(() => { if (++tries > 6) { window.clearInterval(id); setAiOrderNo(null); } else loadOrders(); }, 2500);
+    return () => window.clearInterval(id);
+  }, [aiOrderNo, orders, loadOrders]);
+
+  const aiBar = mayUseAssistant ? (
+    <button className="mb-ai-bar" onClick={() => setAiOpen(true)}>
+      <span className="ai-spark">✦</span> Ask the CTP Assistant
+      <span className="ai-hint">text, photo or drop</span>
+    </button>
+  ) : null;
+
   const homeView = (
     <div className="mb-view">
       <div className="mb-top">
@@ -1836,6 +1892,7 @@ const parseRand = (s: string): number => {
           <SyncBadge />
           {cartBtn}
         </div>
+        {aiBar}
         <div className="mb-searchwrap">
           <div className="mb-sbox">
             <IcSearch />
@@ -1885,6 +1942,7 @@ const parseRand = (s: string): number => {
           <SyncBadge />
           {cartBtn}
         </div>
+        {aiBar}
         {tab === "find" && (
           <div className="mb-searchwrap">
             <div className="mb-sbox">
@@ -2000,6 +2058,7 @@ const parseRand = (s: string): number => {
           <SyncBadge />
           {cartBtn}
         </div>
+        {aiBar}
       </div>
       <div className="mb-body">
         {!isClient && (role === "manager" || role === "admin") && (
@@ -2394,6 +2453,7 @@ const parseRand = (s: string): number => {
           <SyncBadge />
           {cartBtn}
         </div>
+        {aiBar}
       </div>
       <div className="mb-body">
         {/* 0053 — COUNTER SALE.
@@ -2498,7 +2558,7 @@ const parseRand = (s: string): number => {
                 const open = openOrder === o.id;
                 const st = orderStage(o);
                 return (
-                  <div className={"mb-rows mb-ord " + st.cls} key={o.id} style={{ marginBottom: 12 }}>
+                  <div className={"mb-rows mb-ord " + st.cls} key={o.id} data-ord={o.id} style={{ marginBottom: 12 }}>
                     <button className="mb-row" style={{ width: "100%", background: "none", border: 0, textAlign: "left" }}
                       onClick={() => { setOpenOrder(open ? null : o.id); setDraftPrices({}); if (!open) void syncOrderFromZoho(o); }}>
                       <span style={{ flex: 1, minWidth: 0 }}>
@@ -2849,7 +2909,7 @@ const parseRand = (s: string): number => {
                 const when = o.invoiced_at ?? o.fulfilled_at ?? o.created_at;
                 const st = orderStage(o);
                 return (
-                  <div className={"mb-rows mb-ord " + st.cls} key={o.id} style={{ marginBottom: 12 }}>
+                  <div className={"mb-rows mb-ord " + st.cls} key={o.id} data-ord={o.id} style={{ marginBottom: 12 }}>
                     <button className="mb-row" style={{ width: "100%", background: "none", border: 0, textAlign: "left" }}
                       onClick={() => { setOpenOrder(open ? null : o.id); setDraftPrices({}); if (!open) void syncOrderFromZoho(o); }}>
                       <span style={{ flex: 1, minWidth: 0 }}>
@@ -3007,6 +3067,7 @@ const parseRand = (s: string): number => {
           <SyncBadge />
           {cartBtn}
         </div>
+        {aiBar}
       </div>
       <div className="mb-body">
         {cart.length === 0 ? (
@@ -3277,7 +3338,7 @@ const parseRand = (s: string): number => {
   // behaviour Ian asked us to get rid of. So the sheet rises above the drawing
   // instead, and closing it puts you back on the same drawing, same zoom.
   const sheet = (
-    <div className={"mb-sheet" + (sheetOpen ? " open" : "") + (diagram || viewer || hotspotEditor ? " over-lightbox" : "")}>
+    <div className={"mb-sheet" + (sheetOpen ? " open" : "") + (diagram || viewer || hotspotEditor ? " over-lightbox" : "") + (aiOpen ? " over-ai" : "")}>
       {d && (
         <>
           <div className="mb-shead">
@@ -3641,6 +3702,18 @@ const parseRand = (s: string): number => {
         : tab === "cart" ? (isClient ? cartView : ordersView)
         : listView}
       {sheet}
+      {mayUseAssistant && (
+        <AssistantPanel open={aiOpen} onClose={() => setAiOpen(false)}
+          onOpenPart={(pid) => { void openPart(pid); }}
+          onOpenOrder={openOrderFromAi}
+          dropped={aiDropped} onDroppedUsed={() => setAiDropped(null)} />
+      )}
+      {mayUseAssistant && aiReturn && !aiOpen && (
+        <button className="ai-return" onClick={() => setAiOpen(true)}>‹ ✦ Back to Assistant</button>
+      )}
+      {mayUseAssistant && pageDrag && !aiOpen && (
+        <div className="ai-pagedrop"><div>✦ Drop photos to ask the CTP Assistant</div></div>
+      )}
       {diagram && !hotspotEditor && (
         <DiagramView drawings={drawings} start={diagram.idx} deepPart={diagram.part} canEdit={!isClient} staff={!isClient}
           onClose={() => { setDiagram(null); if (/^#dg=/.test(location.hash)) replaceUrl(location.pathname + location.search); }}

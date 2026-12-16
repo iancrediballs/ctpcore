@@ -34,13 +34,13 @@ type Person = { first_name: string; last_name?: string; email?: string; phone?: 
 const digits = (s: unknown) => String(s ?? "").replace(/[^0-9a-z]/gi, "").toLowerCase();
 const clean = (s: unknown) => { const v = String(s ?? "").trim(); return v || undefined; };
 
-async function staff(req: Request, db: SupabaseClient): Promise<string | null> {
+async function staff(req: Request, db: SupabaseClient): Promise<{ id: string; role: string } | null> {
   const jwt = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
   if (!jwt) return null;
   const { data } = await db.auth.getUser(jwt);
   if (!data?.user) return null;
   const { data: me } = await db.from("app_user").select("role").eq("id", data.user.id).maybeSingle();
-  return ["sales", "warehouse", "manager", "admin"].includes(me?.role ?? "") ? data.user.id : null;
+  return ["sales", "warehouse", "manager", "admin"].includes(me?.role ?? "") ? { id: data.user.id, role: me!.role } : null;
 }
 
 // deno-lint-ignore no-explicit-any
@@ -71,8 +71,11 @@ Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
   const db = createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"), { auth: { persistSession: false } });
-  const actor = await staff(req, db);
-  if (!actor) return json({ error: "Staff only" }, 401);
+  const me = await staff(req, db);
+  if (!me) return json({ error: "Staff only" }, 401);
+  const actor = me.id;
+  // 0104: a sales rep works only on their own customers (customer.rep_user_id)
+  const isRep = me.role === "sales";
   const log: Logger = async (r) => { await db.from("zoho_push_log").insert({ ...r, actor }); };
   const body = await req.json().catch(() => ({}));
 
@@ -87,18 +90,23 @@ Deno.serve(async (req: Request) => {
                            vat_no: clean(body.company?.vat_no), phone: clean(body.company?.phone), billing: body.company?.billing };
       if (!c.name) return json({ ok: false, error: "Company name is required" }, 400);
       const zohoMatches = await zohoContactsLike(c);
-      const { data: ctp } = await db.from("customer").select("id, code, name, email, vat_no, zoho_contact_id, deleted_at");
+      const { data: ctp } = await db.from("customer").select("id, code, name, email, vat_no, zoho_contact_id, rep_user_id, deleted_at");
+      // 0104: another rep's customer is named (so nobody creates a duplicate) but not opened
       const ctpMatches = (ctp ?? []).filter((x) => !x.deleted_at && (norm(x.name) === norm(c.name)
         || (c.email && norm(x.email) === norm(c.email)) || (c.vat_no && digits(x.vat_no) === digits(c.vat_no))))
-        .map((x) => ({ id: x.id, code: x.code, name: x.name, zoho_contact_id: x.zoho_contact_id }));
+        .map((x) => isRep && x.rep_user_id !== actor
+          ? { id: null, code: null, name: x.name, zoho_contact_id: null, other_rep: true }
+          : { id: x.id, code: x.code, name: x.name, zoho_contact_id: x.zoho_contact_id, other_rep: false });
 
       if (body.action === "company_preview") {
         return json({ ok: true, company: c, zoho_matches: zohoMatches, ctp_matches: ctpMatches,
-          suggestion: ctpMatches.length ? "already in CTP Core — pick it instead"
+          suggestion: ctpMatches.some((m) => m.other_rep) ? "already a customer of another salesperson — ask a manager to move them to you"
+                    : ctpMatches.length ? "already in CTP Core — pick it instead"
                     : zohoMatches.length ? "already in Zoho — link it" : "new — will be created in Zoho as a customer" });
       }
 
       if (body.confirm !== true) return json({ ok: false, error: "Preview first, then create with confirm" }, 400);
+      if (ctpMatches.some((m) => m.other_rep)) return json({ ok: false, error: `${ctpMatches[0].name} is already a customer of another salesperson — ask a manager to move them to you`, ctp_matches: ctpMatches }, 409);
       if (ctpMatches.length) return json({ ok: false, error: `Already in CTP Core as ${ctpMatches[0].code} — pick it instead`, ctp_matches: ctpMatches }, 409);
 
       // deno-lint-ignore no-explicit-any
@@ -107,6 +115,12 @@ Deno.serve(async (req: Request) => {
       if (body.link_zoho_contact_id) {
         const id = String(body.link_zoho_contact_id);
         if (!zohoMatches.some((m) => m.zoho_contact_id === id)) return json({ ok: false, error: "That Zoho contact was not in the preview" }, 400);
+        // 0104: linking a Zoho contact that CTP already holds must not move it to this rep
+        const { data: held } = await db.from("customer").select("name, rep_user_id")
+          .eq("zoho_contact_id", id).is("deleted_at", null).maybeSingle();
+        if (held && isRep && held.rep_user_id !== actor) {
+          return json({ ok: false, error: `${held.name} is already in CTP Core${held.rep_user_id ? " for another salesperson" : ""} — ask a manager to move them to you` }, 409);
+        }
         contact = (await zoho("GET", `/contacts/${id}`)).contact;   // read only — never edited
         how = "linked";
       } else {
@@ -129,13 +143,17 @@ Deno.serve(async (req: Request) => {
         p_contacts: [{ contact_id: String(contact.contact_id), contact_name: contact.contact_name,
                        company_name: contact.company_name || null, email: contact.email || null }], p_apply: true });
       if (error) throw new Error(`cache: ${error.message}`);
-      const { data: row } = await db.from("customer").select("id, code, name").eq("zoho_contact_id", String(contact.contact_id))
+      const { data: row } = await db.from("customer").select("id, code, name, rep_user_id").eq("zoho_contact_id", String(contact.contact_id))
         .is("deleted_at", null).maybeSingle();
       if (row) {
         await db.from("customer").update({
           vat_no: contact.vat_reg_no || contact.tax_reg_no || c.vat_no || null,
           phone: contact.phone || c.phone || null,
           billing_address: contact.billing_address ?? null, updated_at: new Date().toISOString(),
+          // 0104: the rep who adds a customer owns it; a manager/admin may name the rep
+          // never re-assign a row that already belongs to someone (the check above, again, after the sync)
+          ...(isRep ? (row.rep_user_id && row.rep_user_id !== actor ? {} : { rep_user_id: actor })
+              : typeof body.rep_user_id === "string" && body.rep_user_id ? { rep_user_id: body.rep_user_id } : {}),
         }).eq("id", row.id);
       }
       await log({ doc_type: "contact", ctp_id: row?.id ?? null, ctp_ref: row?.code ?? null, action: how === "created" ? "create" : "link",
@@ -148,8 +166,9 @@ Deno.serve(async (req: Request) => {
       const p: Person = { first_name: clean(body.person?.first_name) ?? "", last_name: clean(body.person?.last_name),
                           email: clean(body.person?.email)?.toLowerCase(), phone: clean(body.person?.phone) };
       if (!p.first_name) return json({ ok: false, error: "First name is required" }, 400);
-      const { data: co } = await db.from("customer").select("id, code, name, zoho_contact_id, deleted_at").eq("id", Number(body.customer_id)).maybeSingle();
+      const { data: co } = await db.from("customer").select("id, code, name, zoho_contact_id, rep_user_id, deleted_at").eq("id", Number(body.customer_id)).maybeSingle();
       if (!co || co.deleted_at) return json({ ok: false, error: "No such company" }, 404);
+      if (isRep && co.rep_user_id !== actor) return json({ ok: false, error: "That customer belongs to another salesperson" }, 403);
       if (!co.zoho_contact_id) return json({ ok: false, error: `${co.name} is not linked to Zoho yet — link the company first` }, 409);
 
       // deno-lint-ignore no-explicit-any
