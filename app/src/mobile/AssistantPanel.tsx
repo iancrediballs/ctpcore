@@ -94,7 +94,6 @@ function Rich({ text }: { text: string }) {
     </>
   );
 }
-const CONF_LABEL = { high: "Sure", medium: "Check", low: "Unsure" } as const;
 
 /** Errors the phone itself causes, in words a rep can act on. */
 function friendly(e: unknown): string {
@@ -104,37 +103,83 @@ function friendly(e: unknown): string {
   return m || "The assistant did not answer. Tap Retry.";
 }
 
-/** One list line and its likely parts: the best one first, tap any to open it. */
+/** One list line, calm by default: the best match only. Other options stay behind a tap,
+ *  and only on lines the assistant is not sure about (Ian, 16 Dec: three options per line
+ *  was too busy for people who are not technical). */
 function MatchCard({ m, onOpenPart, onUse, busy }: { m: MatchLine; onOpenPart: (id: number) => void; onUse: (text: string) => void; busy: boolean }) {
+  const [more, setMore] = useState(false);
   const best = m.candidates[0];
   const conf = best?.confidence ?? "none";
+  const sure = conf === "high";
+  const others = sure ? [] : m.candidates.slice(1, 3);
+  const qty = m.qty ? ` × ${m.qty}` : "";
+  const asked = [m.number, m.description].filter(Boolean).join(" ");
   return (
     <div className={"ai-match " + conf}>
-      <div className="ai-match-head">
+      <div className="ai-match-row">
         <span className="ai-match-ref">{m.ref}</span>
-        <span className="ai-match-asked">
-          {m.number && <span className="mb-mono">{m.number}</span>} {m.description}
-          {m.qty ? <b> × {m.qty}</b> : null}
-        </span>
-        <span className={"ai-conf " + conf}>{best ? CONF_LABEL[best.confidence] : "Not found"}</span>
+        {best ? (
+          <button className="ai-match-part" onClick={() => onOpenPart(best.part_id)} title="Open the part (Back returns here)">
+            <span className="ai-match-name">{best.name}</span>
+            <span className="ai-match-sub">
+              <span className="mb-mono">{best.sku}</span>{qty}
+              {best.in_stock === false ? <span className="ai-nostock"> · not in stock</span> : null}
+            </span>
+          </button>
+        ) : (
+          <div className="ai-match-part">
+            <span className="ai-match-name">{asked || "This line"}{qty}</span>
+            <span className="ai-match-sub">Not found. Tell me the part number or what it is.</span>
+          </div>
+        )}
+        <span className={"ai-conf " + conf}>{sure ? "✓" : best ? "Check" : "?"}</span>
       </div>
-      {m.candidates.length > 0 && (
-        <div className="ai-cands">
-          {m.candidates.slice(0, 3).map((cd, i) => (
-            <div key={cd.part_id} className={"ai-cand" + (i === 0 ? " best" : "")}>
-              <button className="ai-cand-open" onClick={() => onOpenPart(cd.part_id)} title="Open the part (Back returns here)">
-                <span className="mb-mono">{cd.sku}</span>
-                <span className="ai-cand-name">{cd.name}</span>
-                <span className="ai-cand-why">{cd.score}% · {cd.why}{cd.in_stock === false ? " · not in stock" : ""}</span>
-              </button>
-              {conf !== "high" && (
-                <button className="ai-use" disabled={busy}
-                  onClick={() => onUse(`For line ${m.ref}, use ${cd.sku}${m.qty ? ` × ${m.qty}` : ""}.`)}>Use</button>
-              )}
-            </div>
-          ))}
+      {!sure && best && (
+        <div className="ai-match-check">
+          {asked && <span className="ai-match-asked">Your list says: {asked}</span>}
+          <span className="ai-match-btns">
+            <button className="ai-use" disabled={busy} onClick={() => onUse(`For line ${m.ref}, use ${best.sku}${qty}.`)}>Use this</button>
+            {others.length > 0 && (
+              <button className="mb-chip" onClick={() => setMore((v) => !v)}>{more ? "Hide options" : `Other options (${others.length})`}</button>
+            )}
+          </span>
         </div>
       )}
+      {more && others.map((cd) => (
+        <div key={cd.part_id} className="ai-cand">
+          <button className="ai-cand-open" onClick={() => onOpenPart(cd.part_id)} title="Open the part (Back returns here)">
+            <span className="ai-match-name">{cd.name}</span>
+            <span className="ai-match-sub"><span className="mb-mono">{cd.sku}</span>{cd.in_stock === false ? " · not in stock" : ""}</span>
+          </button>
+          <button className="ai-use" disabled={busy} onClick={() => onUse(`For line ${m.ref}, use ${cd.sku}${qty}.`)}>Use</button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** All lines of a parts list: the ones that need a look first, the sure ones folded away when there are many. */
+function MatchList({ lines, onOpenPart, onUse, busy }: { lines: MatchLine[]; onOpenPart: (id: number) => void; onUse: (text: string) => void; busy: boolean }) {
+  const sure = lines.filter((x) => x.candidates[0]?.confidence === "high");
+  const check = lines.filter((x) => x.candidates[0] && x.candidates[0].confidence !== "high");
+  const missing = lines.filter((x) => !x.candidates.length);
+  const fold = sure.length > 5;
+  const [showSure, setShowSure] = useState(!fold);
+  const parts = [`Found ${sure.length} of ${lines.length} parts`];
+  if (check.length) parts.push(check.length === 1 ? "1 needs a quick look" : `${check.length} need a quick look`);
+  if (missing.length) parts.push(`${missing.length} not found`);
+  const card = (x: MatchLine) => <MatchCard key={x.ref} m={x} onOpenPart={onOpenPart} onUse={onUse} busy={busy} />;
+  return (
+    <div className="ai-matches">
+      <div className="ai-matches-sum">{parts.join(". ")}.</div>
+      {check.map(card)}
+      {missing.map(card)}
+      {fold && (
+        <button className="mb-chip ai-fold" onClick={() => setShowSure((v) => !v)}>
+          {showSure ? "Hide matched parts" : `✓ Show the ${sure.length} matched parts`}
+        </button>
+      )}
+      {showSure && sure.map(card)}
     </div>
   );
 }
@@ -306,16 +351,7 @@ export function AssistantPanel({ open, onClose, onOpenPart, onOpenOrder, dropped
             {m.photos?.length ? <div className="ai-photos">{m.photos.map((p, j) => <img key={j} src={p} alt="" />)}</div> : null}
             {m.text && <div className="ai-text">{m.who === "ai" ? <Rich text={m.text} /> : m.text}</div>}
             {m.retry && <button className="mb-chip ai-retry" onClick={() => void send(m.retry)} disabled={busy}>↻ Retry</button>}
-            {m.matches?.length ? (
-              <div className="ai-matches">
-                <div className="ai-matches-sum">
-                  {m.matches.length} lines · {m.matches.filter((x) => x.candidates[0]?.confidence === "high").length} sure ·{" "}
-                  {m.matches.filter((x) => x.candidates[0] && x.candidates[0].confidence !== "high").length} to check ·{" "}
-                  {m.matches.filter((x) => !x.candidates.length).length} not found
-                </div>
-                {m.matches.map((x, j) => <MatchCard key={j} m={x} onOpenPart={onOpenPart} onUse={quick} busy={busy} />)}
-              </div>
-            ) : null}
+            {m.matches?.length ? <MatchList lines={m.matches} onOpenPart={onOpenPart} onUse={quick} busy={busy} /> : null}
             {m.actions?.filter((a) => WRITES.has(a.tool)).map((a, j) => (
               <div key={j} className={"ai-action" + (a.ok ? "" : " bad")}>
                 {a.ok ? "✓ " : "✕ "}{a.summary}
