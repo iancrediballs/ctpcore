@@ -716,6 +716,8 @@ export default function MobileShell() {
   // 14 Dec 2026 (Ian): the CTP Assistant. Staff first; customers, the site and WhatsApp later.
   const mayUseAssistant = role === "sales" || role === "manager" || role === "admin";
   const [aiOpen, setAiOpen] = useState(false);
+  /** A menu tap while the Assistant (or its Back-to-Assistant pill) is up leaves it for that page. */
+  const leaveAi = () => { setAiOpen(false); setAiReturn(false); };
   // Ian, 15 Dec: drag photos onto any page (or the Assistant bar) to ask the Assistant.
   const [aiDropped, setAiDropped] = useState<File[] | null>(null);
   // Ian, 15 Dec: leaving the Assistant for an order must come back to it with Back.
@@ -846,7 +848,9 @@ export default function MobileShell() {
     api.listSections<Section[]>().then(setSections).catch(console.error);
     // CAT-2: categories too. On a fresh sign-in the mount-time read ran before the first
     // sync landed, so the Find chips stayed at "All" until a reload.
-    api.listCategories<Cat[]>().then(setCats).catch(console.error);
+    // "New from Zoho" (code NEW) is a holding pen for parts not yet filed: hidden from the chips (Ian, 16 Dec).
+    // Its parts still show under All and in search.
+    api.listCategories<Cat[]>().then((cs) => setCats(cs.filter((c) => c.code !== "NEW"))).catch(console.error);
   }, []);
   useEffect(() => { refresh(); }, [refresh]);
 
@@ -3897,16 +3901,16 @@ const parseRand = (s: string): number => {
 
       <nav className="mb-tabs">
         <button className={"mb-tab" + (tab === "home" ? " on" : "")}
-          onClick={() => { setTab("home"); setQ(""); setChip(null); setSheetOpen(false); }}>
+          onClick={() => { setTab("home"); setQ(""); setChip(null); setSheetOpen(false); leaveAi(); }}>
           <TabHome />Home
         </button>
         <button className={"mb-tab" + (tab === "find" ? " on" : "")}
-          onClick={() => { setTab("find"); setSheetOpen(false); }}>
+          onClick={() => { setTab("find"); setSheetOpen(false); leaveAi(); }}>
           <TabFind />Find
         </button>
         {isClient ? (
           <button className={"mb-tab" + (tab === "cart" ? " on" : "")}
-            onClick={() => { setTab("cart"); setSheetOpen(false); }}>
+            onClick={() => { setTab("cart"); setSheetOpen(false); leaveAi(); }}>
             <span className="mb-tabwrap">
               <TabCart />
               {cartCount > 0 && <span className="mb-tabbadge">{cartCount > 99 ? "99+" : cartCount}</span>}
@@ -3917,12 +3921,12 @@ const parseRand = (s: string): number => {
           <>
             {!zohoStock && (
               <button className={"mb-tab" + (tab === "shelf" ? " on" : "")}
-                onClick={() => { setTab("shelf"); setQ(""); setSheetOpen(false); }}>
+                onClick={() => { setTab("shelf"); setQ(""); setSheetOpen(false); leaveAi(); }}>
                 <TabShelf />Shelf
               </button>
             )}
             <button className={"mb-tab" + (tab === "cart" ? " on" : "")}
-              onClick={() => { setTab("cart"); setSheetOpen(false); }}>
+              onClick={() => { setTab("cart"); setSheetOpen(false); leaveAi(); }}>
               <span className="mb-tabwrap">
                 <TabCart />
                 {/* Only what is waiting on US — a badge for someone else's
@@ -3937,7 +3941,7 @@ const parseRand = (s: string): number => {
           </>
         )}
         <button className={"mb-tab" + (tab === "info" ? " on" : "")}
-          onClick={() => { setTab("info"); setSheetOpen(false); }}>
+          onClick={() => { setTab("info"); setSheetOpen(false); leaveAi(); }}>
           <TabInfo />Info
         </button>
       </nav>
