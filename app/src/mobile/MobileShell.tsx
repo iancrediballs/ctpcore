@@ -39,6 +39,7 @@ import SettingsView from "../admin/SettingsView";
 import { supabase } from "../sync/supabase";
 import {
   applyFilter, customerKey, isFiltering, loadFilter, saveFilter, EMPTY_FILTER, RANGE_LABEL, STAGE_LABEL,
+  creatorKey, creatorLabel, parseTs, loadCollapsed, saveCollapsed, CUSTOMER_REQUESTS, SECTION_PAGE,
   type OrderFilter, type Range, type StageKey,
 } from "./orderFilter";
 import "./mobile.css";
@@ -189,6 +190,15 @@ const JHB = "Africa/Johannesburg";
 const jhbDay = (iso: string): string => {
   const t = Date.parse(iso);
   return Number.isFinite(t) ? new Date(t).toLocaleDateString("en-CA", { timeZone: JHB }) : iso.slice(0, 10);
+};
+/** "11 Dec" (and the year once it is not this one), Johannesburg time. */
+const jhbShortDay = (iso: string): string => {
+  const t = parseTs(iso);
+  if (!Number.isFinite(t)) return "";
+  const d = new Date(t);
+  const year = (x: Date) => x.toLocaleDateString("en-ZA", { timeZone: JHB, year: "numeric" });
+  return d.toLocaleDateString("en-ZA", { timeZone: JHB, day: "numeric", month: "short",
+    ...(year(d) === year(new Date()) ? {} : { year: "numeric" }) });
 };
 const jhbWhen = (iso: string): string => {
   const t = Date.parse(iso);
@@ -567,6 +577,11 @@ export default function MobileShell() {
   }, [cartCount]);
   // ── order desk filters (staff), remembered for the session ──
   const [ofilter, setOfilterRaw] = useState<OrderFilter>(loadFilter);
+  // 16 Dec: which desk sections are folded (kept on this device), folded while a search is on
+  // (not kept), and which long sections were asked to show every card.
+  const [folded, setFolded] = useState<Set<string>>(loadCollapsed);
+  const [foldedInSearch, setFoldedInSearch] = useState<Set<string>>(() => new Set());
+  const [unpaged, setUnpaged] = useState<Set<string>>(() => new Set());
   const setOfilter = useCallback((f: OrderFilter | ((p: OrderFilter) => OrderFilter)) => {
     setOfilterRaw((p) => { const n = typeof f === "function" ? f(p) : f; saveFilter(n); return n; });
   }, []);
@@ -2315,7 +2330,58 @@ const parseRand = (s: string): number => {
     for (const o of orders ?? []) for (const l of o.lines) m.set(l.part_id, `${l.sku} · ${l.name}`);
     return [...m].sort((a, b) => a[1].localeCompare(b[1]));
   }, [orders]);
+  const byOpts = useMemo(() => {
+    const names = new Set<string>();
+    for (const o of orders ?? []) { const k = creatorKey(o); if (k) names.add(k); }
+    return [...names].sort((a, b) => a.localeCompare(b));
+  }, [orders]);
+  const byName = (k: string) => k === CUSTOMER_REQUESTS ? "Customer requests" : k;
   const filtering = isFiltering(ofilter);
+
+  // ── folding sections (Ian, 16 Dec) ──
+  // A search or filter is a question about the whole desk, so its answers are never folded away:
+  // while one is on, every section starts open and folding is kept apart from the saved layout.
+  const foldedNow = filtering ? foldedInSearch : folded;
+  const setFoldedNow = (next: Set<string>) => {
+    if (filtering) setFoldedInSearch(next); else { setFolded(next); saveCollapsed(next); }
+  };
+  /** An order opened from elsewhere (the Assistant's "Open in Orders") must be on screen. */
+  const sectionOpen = (key: string, rows: StaffOrder[]) => !foldedNow.has(key) || rows.some((o) => o.id === openOrder);
+  const toggleSection = (key: string, rows: StaffOrder[]) => {
+    const next = new Set(foldedNow);
+    if (sectionOpen(key, rows)) { next.add(key); if (rows.some((o) => o.id === openOrder)) setOpenOrder(null); }
+    else next.delete(key);
+    setFoldedNow(next);
+  };
+  /** The cards a section draws: all of them when asked, searching, or short; else the newest few
+   *  (plus the open order, wherever it sits). */
+  const pageOf = (key: string, rows: StaffOrder[]): StaffOrder[] =>
+    filtering || unpaged.has(key) || rows.length <= SECTION_PAGE + 2 ? rows
+      : rows.filter((o, i) => i < SECTION_PAGE || o.id === openOrder);
+  const sectionHead = (key: string, title: string, hint: string, rows: StaffOrder[]) => {
+    const isOpen = sectionOpen(key, rows);
+    return (
+      <button type="button" className={"mb-sec" + (isOpen ? " open" : "")} aria-expanded={isOpen}
+        onClick={() => toggleSection(key, rows)}>
+        <span className="mb-sec-ch" aria-hidden="true" />
+        <span className="mb-sec-t">{title}<b>{rows.length}</b></span>
+        {hint && <span className="mb-sec-h">{hint}</span>}
+      </button>
+    );
+  };
+  const sectionMore = (key: string, rows: StaffOrder[]) => {
+    const hidden = rows.length - pageOf(key, rows).length;
+    return hidden > 0 ? (
+      <button type="button" className="mb-sec-more" onClick={() => setUnpaged((u) => new Set(u).add(key))}>
+        Show {hidden} older
+      </button>
+    ) : null;
+  };
+  /** "by Jason · 11 Dec" under an order's number: who raised it and the day it was raised. */
+  const raisedBy = (o: StaffOrder, withDay: boolean) => {
+    const text = [creatorLabel(o), withDay ? jhbShortDay(o.created_at) : ""].filter(Boolean).join(" · ");
+    return text ? <div className="mb-ordby">{text}</div> : null;
+  };
   const fchips: { label: string; clear: Partial<OrderFilter> }[] = [];
   if (ofilter.q.trim()) fchips.push({ label: `“${ofilter.q.trim()}”`, clear: { q: "" } });
   if (ofilter.range !== "all") fchips.push({
@@ -2327,6 +2393,7 @@ const parseRand = (s: string): number => {
   if (ofilter.customer) fchips.push({
     label: custOpts.find(([k]) => k === ofilter.customer)?.[1] ?? "Customer", clear: { customer: null },
   });
+  if (ofilter.by) fchips.push({ label: ofilter.by === CUSTOMER_REQUESTS ? "Customer requests" : `By ${ofilter.by}`, clear: { by: null } });
   if (ofilter.part != null) fchips.push({
     label: partOpts.find(([k]) => k === ofilter.part)?.[1].split(" · ")[0] ?? "Part", clear: { part: null },
   });
@@ -2382,6 +2449,16 @@ const parseRand = (s: string): number => {
               {custOpts.map(([k, n]) => <option key={k} value={k}>{n}</option>)}
             </select>
           </div>
+          {byOpts.length > 0 && (
+            <div>
+              <div className="mb-of-lbl">Raised by</div>
+              <select className="mb-of-sel" value={ofilter.by ?? ""}
+                onChange={(e) => { const by = e.target.value || null; setOfilter((f) => ({ ...f, by })); }}>
+                <option value="">Anyone</option>
+                {byOpts.map((k) => <option key={k} value={k}>{byName(k)}</option>)}
+              </select>
+            </div>
+          )}
           <div>
             <div className="mb-of-lbl">Part</div>
             <select className="mb-of-sel" value={ofilter.part ?? ""}
@@ -2552,6 +2629,12 @@ const parseRand = (s: string): number => {
             {STAGE_LEGEND.map(([c, l]) => <span key={c} className={"mb-ord " + c}><span className="mb-stpill">{l}</span></span>)}
           </div>
         )}
+        {shown && shown.length > 0 && (
+          <div className="mb-sec-all">
+            <button type="button" onClick={() => setFoldedNow(new Set())}>Open all</button>
+            <button type="button" onClick={() => { setOpenOrder(null); setFoldedNow(new Set([...STAGES.map((s) => s.key), "done", "cancelled"])); }}>Fold all</button>
+          </div>
+        )}
         {orders === null && !ordersErr && <div className="mb-count">Loading…</div>}
         {ordersErr && (
           <div className="mb-empty">
@@ -2574,9 +2657,9 @@ const parseRand = (s: string): number => {
           const inStage = shown.filter((o) => stageOf(o) === s.key);
           if (inStage.length === 0) return null;
           return (
-            <div key={s.key}>
-              <div className="mb-count">{s.label} · {inStage.length} — {laneHint(s.key, inStage, s.hint)}</div>
-              {inStage.map((o) => {
+            <div key={s.key} data-sec={s.key}>
+              {sectionHead(s.key, s.label, laneHint(s.key, inStage, s.hint), inStage)}
+              {sectionOpen(s.key, inStage) && pageOf(s.key, inStage).map((o) => {
                 const open = openOrder === o.id;
                 const st = orderStage(o);
                 return (
@@ -2586,6 +2669,7 @@ const parseRand = (s: string): number => {
                       <span style={{ flex: 1, minWidth: 0 }}>
                         <div className="mb-cname">{o.customer_name}</div>
                         <div className="mb-csku mb-mono">{o.number} · {o.lines.length} line{o.lines.length === 1 ? "" : "s"}</div>
+                        {raisedBy(o, true)}
                         <span className="mb-stpill">{st.label}</span>
                       </span>
                       <span className="mb-rv">
@@ -2897,6 +2981,7 @@ const parseRand = (s: string): number => {
                   </div>
                 );
               })}
+              {sectionOpen(s.key, inStage) && sectionMore(s.key, inStage)}
             </div>
           );
         })}
@@ -2923,10 +3008,11 @@ const parseRand = (s: string): number => {
           const vatOf = (o: StaffOrder) => grand(o) === o.zoho_invoice_total_minor && o.zoho_invoice_total_minor != null
             ? Math.round((o.zoho_invoice_total_minor * o.tax_rate_bps) / (10000 + o.tax_rate_bps))
             : Math.floor((o.total_minor * o.tax_rate_bps + 5000) / 10000);
+          const secKey = cancelledGroup ? "cancelled" : "done";
           return (
-            <div key={cancelledGroup ? "cancelled" : "done"}>
-              <div className="mb-count">{cancelledGroup ? `Cancelled · ${done.length}` : `Completed · ${done.length} — invoiced and closed`}</div>
-              {done.map((o) => {
+            <div key={secKey} data-sec={secKey}>
+              {sectionHead(secKey, cancelledGroup ? "Cancelled" : "Completed", cancelledGroup ? "" : "invoiced and closed", done)}
+              {sectionOpen(secKey, done) && pageOf(secKey, done).map((o) => {
                 const open = openOrder === o.id;
                 const when = o.invoiced_at ?? o.fulfilled_at ?? o.created_at;
                 const st = orderStage(o);
@@ -2939,6 +3025,7 @@ const parseRand = (s: string): number => {
                         <div className="mb-csku mb-mono">
                           {o.invoice_no ? `${o.invoice_no} · ` : ""}{o.number} · {o.lines.length} line{o.lines.length === 1 ? "" : "s"} · {jhbDay(when)}
                         </div>
+                        {raisedBy(o, false)}
                         {/* Zoho's own status, read back (0047). Shown only for
                             invoices CTP Core sent or tried to send — pre-go-live
                             invoices were imported into Zoho by the accountant. */}
@@ -3062,6 +3149,7 @@ const parseRand = (s: string): number => {
                   </div>
                 );
               })}
+              {sectionOpen(secKey, done) && sectionMore(secKey, done)}
             </div>
           );
         })}
