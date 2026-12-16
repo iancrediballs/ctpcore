@@ -15,6 +15,8 @@ export type FilterOrder = {
   zoho_invoice_id?: string | null; zoho_invoice_number?: string | null; zoho_status?: string | null;
   zoho_invoice_total_minor?: number | null; zoho_invoice_balance_minor?: number | null;
   zoho_estimate_number?: string | null;
+  notes?: string | null;
+  timeline?: { kind: string; label?: string; by?: string }[];
   lines: { part_id: number; sku: string; name: string; catalogue_pn?: string | null }[];
 };
 
@@ -29,10 +31,11 @@ export type OrderFilter = {
   part: number | null;
   invoice: "any" | "has" | "none";
   paid: "any" | "paid" | "unpaid";
+  by: string | null;                               // creatorKey(): who raised the order
 };
 
 export const EMPTY_FILTER: OrderFilter = {
-  q: "", range: "all", from: "", to: "", stage: null, customer: null, part: null, invoice: "any", paid: "any",
+  q: "", range: "all", from: "", to: "", stage: null, customer: null, part: null, invoice: "any", paid: "any", by: null,
 };
 
 export const STAGE_LABEL: Record<StageKey, string> = {
@@ -73,6 +76,37 @@ export function inStage(o: FilterOrder, s: StageKey): boolean {
   }
 }
 
+/** Who raised the order (Ian, 16 Dec: "the salesman or person who created the order visible").
+ *  Read from the order's own history (0068): its first event is "created", stamped with the
+ *  login's name. "Raised at the counter" = a staff login; "Request sent" = the customer's own
+ *  login. A quote the CTP Assistant drafted is still the salesperson's, marked as drafted. */
+export type Creator = { name: string | null; kind: "staff" | "customer" | "unknown"; assistant: boolean };
+
+export function creatorOf(o: Pick<FilterOrder, "timeline" | "notes">): Creator {
+  const ev = (o.timeline ?? []).find((e) => e.kind === "created");
+  const name = ev?.by?.trim() || null;
+  const assistant = /drafted by ctp assistant/i.test(o.notes ?? "");
+  if (!ev) return { name: null, kind: "unknown", assistant };
+  // "Created (reconstructed)" (0068 backfill) names the staff login when it knew one, else the customer.
+  const kind = /request sent/i.test(ev.label ?? "") && !assistant ? "customer" : "staff";
+  return { name, kind, assistant };
+}
+
+/** One filter bucket per staff login; every customer-sent request shares one. */
+export const CUSTOMER_REQUESTS = "\u0001customer";
+export function creatorKey(o: Pick<FilterOrder, "timeline" | "notes">): string | null {
+  const c = creatorOf(o);
+  return c.kind === "customer" ? CUSTOMER_REQUESTS : c.name;
+}
+
+/** "by Jason", "by Jason · Assistant draft", "Customer request", or "" when the history has no creator. */
+export function creatorLabel(o: Pick<FilterOrder, "timeline" | "notes">): string {
+  const c = creatorOf(o);
+  if (c.kind === "customer") return "Customer request";
+  if (!c.name) return c.assistant ? "Assistant draft" : "";
+  return `by ${c.name}${c.assistant ? " · Assistant draft" : ""}`;
+}
+
 const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 const DAY = 86_400_000;
 
@@ -104,7 +138,7 @@ export function matchesQuery(o: FilterOrder, q: string): boolean {
   const words = norm(term).split(/\s+/).filter(Boolean);
   const hay = [
     o.number, o.zoho_salesorder_number, o.zoho_invoice_number, o.zoho_estimate_number, o.invoice_no,
-    o.customer_name,
+    o.customer_name, creatorOf(o).name,
     ...o.lines.flatMap((l) => [l.sku, l.catalogue_pn, l.name]),
   ].filter((x): x is string => !!x);
   const text = norm(hay.join(" \u0001 "));
@@ -128,6 +162,7 @@ export function applyFilter<T extends FilterOrder>(rows: T[], f: OrderFilter, no
     }
     if (f.stage && !inStage(o, f.stage)) return false;
     if (f.customer && customerKey(o) !== f.customer) return false;
+    if (f.by && creatorKey(o) !== f.by) return false;
     if (f.part != null && !o.lines.some((l) => l.part_id === f.part)) return false;
     if (f.invoice === "has" && !hasInvoice(o)) return false;
     if (f.invoice === "none" && hasInvoice(o)) return false;
@@ -139,7 +174,27 @@ export function applyFilter<T extends FilterOrder>(rows: T[], f: OrderFilter, no
 
 export const isFiltering = (f: OrderFilter): boolean =>
   f.q.trim() !== "" || f.range !== "all" || f.stage != null || f.customer != null
-  || f.part != null || f.invoice !== "any" || f.paid !== "any";
+  || f.part != null || f.invoice !== "any" || f.paid !== "any" || f.by != null;
+
+/** Which sections of the desk are folded shut (Ian, 16 Dec: "have sections collapse as it is
+ *  going to run down forever soon"). Kept per device, across sessions: a desk that someone
+ *  tidied should open tidy. Finished work starts folded. */
+const SECTIONS_KEY = "ctp-order-sections.v1";
+export const DEFAULT_COLLAPSED: readonly string[] = ["done", "cancelled"];
+export function loadCollapsed(): Set<string> {
+  try {
+    const raw = localStorage.getItem(SECTIONS_KEY);
+    const v: unknown = raw ? JSON.parse(raw) : null;
+    if (Array.isArray(v)) return new Set(v.filter((x): x is string => typeof x === "string"));
+  } catch { /* unreadable or private mode: fall through to the default */ }
+  return new Set(DEFAULT_COLLAPSED);
+}
+export function saveCollapsed(keys: Set<string>): void {
+  try { localStorage.setItem(SECTIONS_KEY, JSON.stringify([...keys])); } catch { /* private mode: lives in memory */ }
+}
+
+/** A long section shows its newest cards first and folds the rest behind "Show all". */
+export const SECTION_PAGE = 8;
 
 /** The session's filter. sessionStorage: survives a reload, gone when the tab
  *  or app is closed — "remembered for the session", not forever. */

@@ -30,7 +30,17 @@ const orders = [
     customer_id: 6, customer_name: "Hermans", zoho_invoice_number: "DS000001", zoho_status: "paid", stage: "invoiced", lines: [L(41, 12, 4, 9900)] },
   { ...base, id: 5, number: "RQ-261001-02", status: "cancelled", created_at: iso(22), fulfilled_at: null, invoice_no: null, invoiced_at: null,
     customer_id: 7, customer_name: "Test Account", stage: "cancelled", lines: [L(51, 12, 1, 9900)] },
-].map((o) => ({ ...o, total_minor: o.lines.reduce((t, l) => t + l.qty * l.unit_price_minor, 0) }));
+  // 16 Dec: a long lane, to exercise folding and "Show N older"
+  ...Array.from({ length: 13 }, (_, i) => ({ ...base, id: 100 + i, number: `RQ-2612${String(10 - Math.floor(i / 2)).padStart(2, "0")}-${60 + i}`,
+    status: "quote", created_at: iso(3 + i), fulfilled_at: null, invoice_no: null, invoiced_at: null, customer_id: 6, customer_name: "Hermans",
+    stage: "with_customer", zoho_estimate_id: `e${100 + i}`, zoho_estimate_number: `QT-0001${i}`, zoho_estimate_status: "sent",
+    lines: [L(1000 + i, 10, 1 + (i % 3), 115600)] })),
+].map((o, i) => ({ ...o, total_minor: o.lines.reduce((t, l) => t + l.qty * l.unit_price_minor, 0),
+  // 0068: who raised it. Every third is the customer's own request; one is an Assistant draft.
+  notes: i === 1 ? "Drafted by CTP Assistant" : o.notes,
+  timeline: [i % 3 === 2
+    ? { at: o.created_at, kind: "created", label: "Request sent", by: o.customer_name }
+    : { at: o.created_at, kind: "created", label: "Raised at the counter", by: ["Jason", "Adrian", "Delen Dayaram"][i % 3] }] }));
 const detail = (id: number) => {
   const p = parts.find((x) => x.id === id) ?? parts[0];
   return { ...p, locator: null, catalogue_pn: null, inventory_pn: null, brand: null, category_name: "Lights", drawing_no: null, notes: null,

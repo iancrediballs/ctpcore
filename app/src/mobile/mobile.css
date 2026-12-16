@@ -816,6 +816,25 @@ textarea.st-in{resize:vertical;line-height:1.45;font-size:15px}
   background:var(--surf);font-size:11.5px;font-weight:800;letter-spacing:.2px}
 .mb-legend{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
 .mb-legend .mb-stpill{margin-top:0}
+/* 16 Dec: the desk's sections fold. The header is the whole-width tap target (48px+). */
+.mb-sec{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;width:100%;min-height:48px;margin:6px 0 10px;padding:8px 12px;
+  background:var(--surf);border:1.5px solid var(--line);border-radius:var(--r);color:inherit;text-align:left;cursor:pointer}
+.mb-sec.open{background:none;border-color:transparent;border-bottom-color:var(--line);border-radius:0;padding-left:2px;padding-right:2px}
+.mb-sec:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+.mb-sec-ch{flex:none;width:9px;height:9px;margin:0 6px 0 3px;border:solid var(--amber);border-width:0 2.5px 2.5px 0;
+  transform:rotate(-45deg);transition:transform .15s}
+.mb-sec.open .mb-sec-ch{transform:rotate(45deg)}
+.mb-sec-t{font-size:13px;font-weight:800;text-transform:uppercase;letter-spacing:1.1px}
+.mb-sec-t b{display:inline-block;min-width:24px;margin-left:8px;padding:1px 7px;border-radius:999px;background:var(--amber);color:#12161A;
+  font-size:12px;letter-spacing:0;text-align:center}
+.mb-sec-h{flex:1 1 100%;padding-left:28px;font-size:12px;font-weight:700;color:var(--dim)}
+.mb-sec-more{display:block;width:100%;min-height:44px;margin:0 0 14px;background:none;border:1.5px dashed var(--line);border-radius:var(--r);
+  color:var(--dim);font-size:13px;font-weight:800;cursor:pointer}
+.mb-sec-all{display:flex;justify-content:flex-end;gap:14px;margin:-4px 0 2px}
+.mb-sec-all button{min-height:32px;padding:0 2px;background:none;border:0;color:var(--dim);font-size:12px;font-weight:800;
+  text-decoration:underline;cursor:pointer}
+.mb-ordby{font-size:12.5px;font-weight:700;color:var(--dim);margin-top:2px}
+@media (prefers-reduced-motion:reduce){.mb-sec-ch{transition:none}}
 /* 0068 timeline */
 .mb-tl{list-style:none;margin:8px 0 2px;padding:0 0 0 12px;border-left:2px solid var(--line)}
 .mb-tl li{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;padding:4px 0;font-size:13px}
