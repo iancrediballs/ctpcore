@@ -865,7 +865,10 @@ async function myRequests(): Promise<unknown[]> {
   const byOrder = new Map<string, Row[]>();
   if (orders.length) {
     const allLines = await all(
-      `SELECT sl.id, sl.order_id, sl.part_id, sl.qty, sl.unit_price_minor, sl.on_order, sl.po_eta, p.sku, p.name, p.catalogue_pn
+      `SELECT sl.id, sl.order_id, sl.part_id, sl.qty, sl.unit_price_minor, sl.on_order, sl.po_eta,
+              (SELECT pi.path FROM part_image pi WHERE pi.part_id = sl.part_id AND pi.deleted_at IS NULL
+                ORDER BY pi.is_primary DESC, pi.sort_order LIMIT 1) AS image,
+              p.sku, p.name, p.catalogue_pn
          FROM sales_line sl LEFT JOIN part p ON p.id = sl.part_id
         WHERE sl.order_id IN (SELECT value FROM json_each(?)) AND sl.deleted_at IS NULL
         ORDER BY CAST(sl.id AS INTEGER)`,
@@ -890,6 +893,7 @@ async function myRequests(): Promise<unknown[]> {
       // order either way, and a blank row reads as data loss.
       name: nstr(l["name"]) ?? "(part unavailable)",
       catalogue_pn: nstr(l["catalogue_pn"]),
+      image: nstr(l["image"]),   // 16 Dec: the part's primary photo, for the thumb on the order line
       on_order: nbool(l["on_order"]) === true, po_eta: nstr(l["po_eta"]),   // 0099
     }));
     const priced = mapped.length > 0 && mapped.every((l) => (l.unit_price_minor ?? 0) > 0);
@@ -955,6 +959,8 @@ async function staffOrders(): Promise<unknown[]> {
     const allLines = await all(
       `SELECT sl.id, sl.order_id, sl.qty, sl.unit_price_minor, sl.part_id, sl.line_net_minor,
               sl.on_order, sl.po_number, sl.po_eta, p.zoho_available_for_sale,
+              (SELECT pi.path FROM part_image pi WHERE pi.part_id = sl.part_id AND pi.deleted_at IS NULL
+                ORDER BY pi.is_primary DESC, pi.sort_order LIMIT 1) AS image,
               p.sku, p.name, p.catalogue_pn
          FROM sales_line sl LEFT JOIN part p ON p.id = sl.part_id
         WHERE sl.order_id IN (SELECT value FROM json_each(?)) AND sl.deleted_at IS NULL
@@ -978,6 +984,7 @@ async function staffOrders(): Promise<unknown[]> {
       sku: str(l["sku"]),
       name: nstr(l["name"]) ?? "(part unavailable)",
       catalogue_pn: nstr(l["catalogue_pn"]),
+      image: nstr(l["image"]),   // 16 Dec: the part's primary photo, for the thumb on the order line
       // FLOW-3: Zoho's line discount, read back (0059) — the amount the invoice charges
       net_minor: l["line_net_minor"] == null ? null : Number(l["line_net_minor"]),
       // 0099: on-order line (PO + ETA), and Zoho's available-for-sale for the split button
