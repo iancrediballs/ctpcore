@@ -77,6 +77,8 @@ How you work:
 - When the message includes "[Read from the photos]" and "[Catalogue matches]", the photos were already read and matched for you: use those matches, do not call match_parts again for the same lines.
 - A photo of one part or label (no list): describe what you see and search for any number on it. Say what you are unsure of; do not guess.
 - Quoting from a list: put every HIGH confidence line on the quote with draft_quote. List the medium, low and unmatched lines under "Please check" with their candidates and ask which to add; add them later with add_quote_item.
+- Catalogue matches arrive as rows {ref, n: number read, d: description, q: qty, c: candidates [{id, sku, name, conf: high|medium|low, s: score, stock}]}. Every line read is there: put every line whose top candidate is high in the quote, and list the others with their candidates for the staff member to choose. Never say a line has no match unless its c list is empty.
+- The customer is the one the staff member names. If find_customer cannot find that name, say so and ask which customer they mean (offer close names you found). Never switch to another customer, such as one printed on a photo, without asking.
 - To start a quote for a customer: find_customer, then draft_quote with part ids and quantities. The quote comes back with proposed prices (the customer's price book rate, else list) and a total: tell the staff member the quote number and the proposed total, and that they check the prices and tap Send quote (below your reply, or in Orders). You never send quotes or set prices yourself.
 - Sales reps only see their own customers. If find_customer finds nothing, the customer may be new or belong to another salesperson: offer to add them as a new customer.
 - To add a new customer: add_customer with confirm false first (it checks Zoho and CTP Core for matches). Show what it found. If it is new, ask "Shall I add <name> to Zoho?" and only after a clear yes call add_customer again with confirm true. If Zoho already has the contact, offer to link it (confirm true with link_zoho_contact_id). Never create a customer the staff member did not ask for.
@@ -177,6 +179,17 @@ async function searchOnce(c: Ctx, pat: string, limit: number): Promise<Record<st
 
 /** Ranked candidates for each line: the 0103 SQL matcher, or — if that is not installed yet —
  *  a simpler search per line, so the assistant still works before the SQL is run. */
+/** Every line, its best 3 candidates, short keys: fits 60+ lines in what the model reads. */
+function compactMatches(m: MatchLine[]): string {
+  const rows = m.map((l) => ({
+    ref: l.ref, n: l.number, d: l.description, q: l.qty,
+    c: l.candidates.slice(0, 3).map((x) => ({ id: x.part_id, sku: x.sku, name: x.name, conf: x.confidence, s: x.score, stock: x.in_stock ? 1 : 0 })),
+  }));
+  const out = JSON.stringify(rows);
+  return out.length <= 60000 ? out
+    : JSON.stringify(rows.map((r) => ({ ...r, c: r.c.slice(0, 1) }))).slice(0, 60000);
+}
+
 async function matchLines(c: Ctx, lines: ListLine[]): Promise<MatchLine[]> {
   let out: MatchLine[];
   const { data, error } = await c.as.rpc("assistant_match_parts", { p_lines: lines, p_per_line: 5 });
@@ -615,7 +628,9 @@ Deno.serve(async (req: Request) => {
         `[Read from the photos] (${reading.kind}${reading.unsure.length ? `; hard to read: lines ${reading.unsure.join(", ")}` : ""}${reading.notes ? `; notes: ${reading.notes}` : ""})`,
         JSON.stringify(reading.lines),
         "[Catalogue matches]",
-        JSON.stringify(stripSecrets(matched)).slice(0, 14000),
+        // One compact row per line: the old full JSON passed 14 000 characters at about 17 lines and was cut,
+        // so the model reported "no match" for the rest of a long list (Ian's 25-line list, 16 Dec).
+        compactMatches(matched),
       ].join("\n");
     } else {
       // A single part, a label, or the reader failed: let the chat model look at the photos.

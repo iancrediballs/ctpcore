@@ -729,18 +729,36 @@ export default function MobileShell() {
   useEffect(() => {
     if (!mayUseAssistant) return;
     const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
-    const over = (e: DragEvent) => { if (hasFiles(e)) { e.preventDefault(); setPageDrag(true); } };
-    const leave = (e: DragEvent) => { if (!e.relatedTarget) setPageDrag(false); };
-    const drop = (e: DragEvent) => {
+    // The hint stays only while a drag is really over the page: every dragover re-arms a short timer.
+    // (A drop on the Assistant chat is handled there and never reached this listener, so the hint
+    // used to stay up afterwards, over Orders — Ian, 16 Dec.)
+    let timer = 0;
+    const off = () => { window.clearTimeout(timer); setPageDrag(false); };
+    const over = (e: DragEvent) => {
       if (!hasFiles(e)) return;
-      e.preventDefault(); setPageDrag(false);
+      e.preventDefault(); setPageDrag(true);
+      window.clearTimeout(timer); timer = window.setTimeout(off, 300);
+    };
+    const leave = (e: DragEvent) => { if (!e.relatedTarget) off(); };
+    const ended = () => off();
+    const drop = (e: DragEvent) => {
+      off();
+      if (!hasFiles(e) || e.defaultPrevented) return;   // the chat's own drop zone took it
+      e.preventDefault();
       const files = imageFiles(e.dataTransfer?.files);
       if (files.length) { setAiDropped(files); setAiOpen(true); }
     };
     window.addEventListener("dragover", over);
     window.addEventListener("dragleave", leave);
+    window.addEventListener("drop", ended, true);   // capture: clears even when a child stops the drop
     window.addEventListener("drop", drop);
-    return () => { window.removeEventListener("dragover", over); window.removeEventListener("dragleave", leave); window.removeEventListener("drop", drop); };
+    window.addEventListener("dragend", ended, true);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("dragover", over); window.removeEventListener("dragleave", leave);
+      window.removeEventListener("drop", ended, true); window.removeEventListener("drop", drop);
+      window.removeEventListener("dragend", ended, true);
+    };
   }, [mayUseAssistant]);
 
   // ── 0076: price books (Zoho's rebate rates) on the device ──
